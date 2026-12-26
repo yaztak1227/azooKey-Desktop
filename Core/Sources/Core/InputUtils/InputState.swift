@@ -18,7 +18,8 @@ public enum InputState: Sendable, Hashable {
         inputLanguage: InputLanguage,
         liveConversionEnabled: Bool,
         enableDebugWindow: Bool,
-        enableSuggestion: Bool
+        enableSuggestion: Bool,
+        keyOperationStyle: Config.KeyOperationStyle.Value = .standard
     ) -> (ClientAction, ClientActionCallback) {
         if event.modifierFlags.contains(.command) {
             return (.fallthrough, .fallthrough)
@@ -207,6 +208,8 @@ public enum InputState: Sendable, Hashable {
             case .backspace:
                 if event.modifierFlags.contains(.option) {
                     return (.consume, .fallthrough)
+                } else if keyOperationStyle == .atok {
+                    return (.cancelConversion, .transition(.composing))
                 } else {
                     return (.removeLastMarkedText, .transition(.composing))
                 }
@@ -269,6 +272,8 @@ public enum InputState: Sendable, Hashable {
             case .backspace:
                 if event.modifierFlags.contains(.option) {
                     return (.consume, .fallthrough)
+                } else if keyOperationStyle == .atok {
+                    return (.cancelConversion, .transition(.composing))
                 } else {
                     return (.removeLastMarkedText, .basedOnBackspace(ifIsEmpty: .none, ifIsNotEmpty: .composing))
                 }

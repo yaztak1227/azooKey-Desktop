@@ -55,6 +55,7 @@ public final class SegmentsManager {
     private let context: Context
 
     private var composingText: ComposingText = ComposingText()
+    private var conversionStartComposingText: ComposingText?
     private var lastInputStyle: InputStyle = .direct
 
     private var liveConversionEnabled: Bool {
@@ -297,6 +298,7 @@ public final class SegmentsManager {
         self.cancelTypoPreparation()
         self.typoCompositionID = UUID()
         self.composingText.stopComposition()
+        self.conversionStartComposingText = nil
         self.withConverter { $0.stopComposition() }
         self.rawCandidates = nil
         self.didExperienceSegmentEdition = false
@@ -315,6 +317,7 @@ public final class SegmentsManager {
         self.cancelTypoPreparation()
         self.typoCompositionID = UUID()
         self.rawCandidates = nil
+        self.conversionStartComposingText = nil
         self.didExperienceSegmentEdition = false
         self.lastOperation = .other
         self.withConverter { $0.commitUpdateLearningData() }
@@ -329,6 +332,7 @@ public final class SegmentsManager {
     /// 変換キーを押したタイミングで入力の区切りを示す
     @MainActor
     public func insertCompositionSeparator(inputStyle: InputStyle, skipUpdate: Bool = false) {
+        self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
         guard self.composingText.input.last?.piece != .compositionSeparator else {
             // すでに末尾がcompositionSeparatorの場合は何もしない
             return
@@ -343,6 +347,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func insertAtCursorPosition(_ string: String, inputStyle: InputStyle) {
+        self.conversionStartComposingText = nil
         self.lastInputStyle = inputStyle
         self.composingText.insertAtCursorPosition(string, inputStyle: inputStyle)
         self.lastOperation = .insert
@@ -354,6 +359,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func insertAtCursorPosition(pieces: [InputPiece], inputStyle: InputStyle) {
+        self.conversionStartComposingText = nil
         self.lastInputStyle = inputStyle
         self.composingText.insertAtCursorPosition(pieces.map { .init(piece: $0, inputStyle: inputStyle) })
         self.lastOperation = .insert
@@ -363,8 +369,30 @@ public final class SegmentsManager {
         self.prepareTypoCorrection()
     }
 
+    /// 候補選択や文節編集を取り消し、変換開始時の未確定入力へ戻す。
+    @MainActor
+    public func cancelConversion() {
+        guard let original = self.conversionStartComposingText else {
+            self.requestSetCandidateWindowState(visible: false)
+            self.requestResettingSelection()
+            return
+        }
+        self.cancelTypoPreparation()
+        self.composingText = original
+        self.conversionStartComposingText = nil
+        self.didExperienceSegmentEdition = false
+        self.lastOperation = .delete // ライブ変換でも読みをそのまま表示する
+        self.shouldShowCandidateWindow = false
+        self.selectionIndex = nil
+        self.resetAdditionalCandidates()
+        self.backspaceAdjustedPredictionCandidate = nil
+        self.backspaceTypoCorrectionLock = nil
+        self.updateRawCandidate()
+    }
+
     @MainActor
     public func editSegment(count: Int) {
+        self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
         // 現在選ばれているprefix candidateが存在する場合、まずそれに合わせてカーソルを移動する
         if let selectionIndex, let candidates, candidates.indices.contains(selectionIndex) {
             var afterComposingText = self.composingText
@@ -396,6 +424,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func deleteBackwardFromCursorPosition(count: Int = 1) {
+        self.conversionStartComposingText = nil
         let prepared = self.preparedTypoCorrection
         self.cancelTypoPreparation()
         var previousComposingText = self.composingText.prefixToCursorPosition()
@@ -673,6 +702,7 @@ public final class SegmentsManager {
         if !self.composingText.isEmpty {
             // カーソルを右端に移動する
             _ = self.composingText.moveCursorFromCursorPosition(count: self.composingText.convertTarget.count - self.composingText.convertTargetCursorPosition)
+            self.conversionStartComposingText = self.composingText
             self.didExperienceSegmentEdition = false
             self.shouldShowCandidateWindow = true
             self.selectionIndex = nil

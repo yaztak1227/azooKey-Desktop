@@ -390,7 +390,8 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             inputLanguage: self.inputLanguage,
             liveConversionEnabled: Config.LiveConversion().value,
             enableDebugWindow: Config.DebugWindow().value,
-            enableSuggestion: aiBackendEnabled
+            enableSuggestion: aiBackendEnabled,
+            keyOperationStyle: Config.KeyOperationStyle().value
         )
         return handleClientAction(clientAction, clientActionCallback: clientActionCallback, client: client)
     }
@@ -460,6 +461,8 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         case .removeLastMarkedText:
             self.segmentsManager.deleteBackwardFromCursorPosition()
             self.segmentsManager.requestResettingSelection()
+        case .cancelConversion:
+            self.segmentsManager.cancelConversion()
         case .selectPrevCandidate:
             self.segmentsManager.requestSelectingPrevCandidate()
         case .selectNextCandidate:
