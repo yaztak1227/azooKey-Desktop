@@ -15,6 +15,35 @@ private func makeControlEvent(
     )
 }
 
+@Test func testATOKControlShortcuts() {
+    let shortcuts: [(String, UInt16)] = [
+        ("u", 32), ("i", 34), ("o", 31), ("p", 35), ("k", 40), ("l", 37)
+    ]
+    for (key, keyCode) in shortcuts {
+        let action = UserAction.getUserAction(
+            eventCore: makeControlEvent(
+                logicalKey: key,
+                characters: key,
+                modifiers: [.control],
+                keyCode: keyCode
+            ),
+            inputLanguage: .japanese,
+            keyOperationStyle: .atok
+        )
+        switch (key, action) {
+        case ("u", .function(.six)),
+             ("i", .function(.seven)),
+             ("o", .function(.eight)),
+             ("p", .function(.nine)),
+             ("k", .editSegment(-1)),
+             ("l", .editSegment(1)):
+            break
+        default:
+            Issue.record("Unexpected ATOK mapping for Ctrl+\(key): \(action)")
+        }
+    }
+}
+
 @Test func testUnhandledControlShortcutsAreNotConvertedToInput() {
     let controlBackquote = UserAction.getUserAction(
         eventCore: makeControlEvent(
@@ -386,6 +415,62 @@ private func makeControlEvent(
             return
         }
     }
+}
+
+@Test func testATOKBareArrowsEditSegmentInConversionStates() {
+    for (keyCode, count) in [(UInt16(123), -1), (UInt16(124), 1)] {
+        let event = makeControlEvent(logicalKey: nil, characters: nil, modifiers: [], keyCode: keyCode)
+        let atok = UserAction.getUserAction(eventCore: event, inputLanguage: .japanese, keyOperationStyle: .atok)
+        let standard = UserAction.getUserAction(eventCore: event, inputLanguage: .japanese, keyOperationStyle: .standard)
+        guard case .editSegment(count) = atok else {
+            Issue.record("Expected ATOK bare arrow to edit segment by \(count), got \(atok)")
+            return
+        }
+        guard case .navigation = standard else {
+            Issue.record("Expected standard arrow navigation, got \(standard)")
+            return
+        }
+        for state in [InputState.composing, .previewing, .selecting] {
+            let (action, _) = state.event(
+                eventCore: event,
+                userAction: atok,
+                inputLanguage: .japanese,
+                liveConversionEnabled: false,
+                enableDebugWindow: false,
+                enableSuggestion: false
+            )
+            guard case .editSegment(count) = action else {
+                Issue.record("Expected ATOK arrow in \(state) to edit segment, got \(action)")
+                return
+            }
+        }
+    }
+}
+
+@Test func testTemporaryShiftEnglishInputIsLimitedToPlainShiftText() {
+    for state in [InputState.none, .composing, .previewing, .selecting] {
+        #expect(ShiftEnglishInputResolver.resolve(
+            characters: "A", modifierFlags: [.shift], inputLanguage: .japanese, inputState: state
+        ) == "A")
+        #expect(ShiftEnglishInputResolver.resolve(
+            characters: " ", modifierFlags: [.shift], inputLanguage: .japanese, inputState: state
+        ) == " ")
+    }
+    #expect(ShiftEnglishInputResolver.resolve(
+        characters: "A", modifierFlags: [], inputLanguage: .japanese, inputState: .none
+    ) == nil)
+    #expect(ShiftEnglishInputResolver.resolve(
+        characters: "A", modifierFlags: [.shift, .command], inputLanguage: .japanese, inputState: .none
+    ) == nil)
+    #expect(ShiftEnglishInputResolver.resolve(
+        characters: "\u{F702}", modifierFlags: [.shift], inputLanguage: .japanese, inputState: .selecting
+    ) == nil)
+    #expect(ShiftEnglishInputResolver.resolve(
+        characters: "A", modifierFlags: [.shift], inputLanguage: .english, inputState: .none
+    ) == nil)
+    #expect(ShiftEnglishInputResolver.resolve(
+        characters: "A", modifierFlags: [.shift], inputLanguage: .japanese, inputState: .unicodeInput("")
+    ) == nil)
 }
 
 private func isSuggest(_ action: UserAction) -> Bool {

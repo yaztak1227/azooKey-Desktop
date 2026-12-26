@@ -86,7 +86,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func reloadUserDictionary(memoryDirectoryURL: URL) {
+    func reloadUserDictionary(memoryDirectoryURL: URL) {
         self.kanaKanjiConverter.updateUserDictionaryURL(
             CompiledUserDictionaryStore.directoryURL(memoryDirectoryURL: memoryDirectoryURL),
             forceReload: true
@@ -153,6 +153,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             await Config.OpenAiApiKey.loadFromKeychain()
         }
         self.exportInitialUserDictionaryIfNeeded()
+        DictionaryLink.shared.startIfEnabled()
 
         // Check if mainMenu exists, or create it
         if NSApp.mainMenu == nil {

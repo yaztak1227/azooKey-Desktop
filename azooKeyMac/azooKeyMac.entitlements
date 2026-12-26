@@ -8,8 +8,10 @@
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.com.azookey.mac</string>
+		<string>group.dev.yaztak1227.inputmethod.azooKeyMac</string>
 	</array>
+	<key>com.apple.security.network.server</key>
+	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
 	<key>com.apple.security.temporary-exception.mach-register.global-name</key>

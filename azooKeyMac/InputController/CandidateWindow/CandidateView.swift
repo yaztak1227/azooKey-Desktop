@@ -8,12 +8,13 @@ protocol CandidatesViewControllerDelegate: AnyObject {
 }
 
 class CandidatesViewController: BaseCandidateViewController {
+    private static let pageSize = 10
     weak var delegate: (any CandidatesViewControllerDelegate)?
-    private var showedRows: ClosedRange = 0...8
+    private var showedRows: ClosedRange = 0...9
     var showCandidateIndex = false
 
     override func updateCandidatePresentations(_ candidates: [CandidatePresentation], selectionIndex: Int?, cursorLocation: CGPoint) {
-        self.showedRows = selectionIndex == nil ? 0...8 : self.showedRows
+        self.showedRows = selectionIndex == nil ? 0...9 : self.showedRows
         super.updateCandidatePresentations(
             candidates,
             selectionIndex: selectionIndex,
@@ -27,11 +28,10 @@ class CandidatesViewController: BaseCandidateViewController {
         }
 
         if !self.showedRows.contains(row) {
-            if row < self.showedRows.lowerBound {
-                self.showedRows = row...(row + 8)
-            } else {
-                self.showedRows = (row - 8)...row
-            }
+            let firstRow = (row / Self.pageSize) * Self.pageSize
+            self.showedRows = firstRow...(firstRow + Self.pageSize - 1)
+            self.tableView.scrollRowToVisible(min(self.showedRows.upperBound, self.candidates.count - 1))
+            self.tableView.scrollRowToVisible(firstRow)
         }
     }
 
@@ -40,23 +40,20 @@ class CandidatesViewController: BaseCandidateViewController {
         let annotationText = self.candidates[row].displayContext.annotationText
         let isWithinShowedRows = self.showedRows.contains(row)
         let displayIndex = row - self.showedRows.lowerBound + 1 // showedRowsの下限からの相対的な位置
+        let shortcut = displayIndex == 10 ? 0 : displayIndex
         let displayText: String
 
         if isWithinShowedRows && self.showCandidateIndex {
-            if displayIndex > 9 {
-                displayText = " " + candidate.text // 行番号が10以上の場合、インデントを調整
-            } else {
-                displayText = "\(displayIndex). " + candidate.text
-            }
+            displayText = "\(shortcut). " + candidate.text
         } else {
             displayText = candidate.text // showedRowsの範囲外では番号を付けない
         }
 
         // 数字部分と候補部分を別々に設定
         let attributedString = NSMutableAttributedString(string: displayText)
-        let numberRange = (displayText as NSString).range(of: "\(displayIndex).")
+        let numberRange = (displayText as NSString).range(of: "\(shortcut).")
 
-        if numberRange.location != NSNotFound {
+        if isWithinShowedRows && self.showCandidateIndex && numberRange.location != NSNotFound {
             attributedString.addAttributes([
                 .font: NSFont.monospacedSystemFont(ofSize: 8, weight: .regular),
                 .foregroundColor: currentSelectedRow == row ? NSColor.white : NSColor.gray,
@@ -86,31 +83,33 @@ class CandidatesViewController: BaseCandidateViewController {
         guard !self.candidates.isEmpty else {
             return nil
         }
-        let pageSize = self.numberOfVisibleRows
-        let row = min(max(0, self.currentSelectedRow + count * pageSize), self.candidates.count - 1)
+        let lastPage = ((self.candidates.count - 1) / Self.pageSize) * Self.pageSize
+        let firstRow = min(max(0, self.showedRows.lowerBound + count * Self.pageSize), lastPage)
+        let position = max(0, self.currentSelectedRow - self.showedRows.lowerBound)
+        let row = min(firstRow + position, self.candidates.count - 1)
         guard row != self.currentSelectedRow else {
             return row
         }
-        let firstRow = min(max(0, self.showedRows.lowerBound + count * pageSize), self.candidates.count - pageSize)
-        self.showedRows = firstRow...(firstRow + pageSize - 1)
-        self.tableView.scrollRowToVisible(self.showedRows.upperBound)
+        self.showedRows = firstRow...(firstRow + Self.pageSize - 1)
+        self.tableView.scrollRowToVisible(min(self.showedRows.upperBound, self.candidates.count - 1))
         self.tableView.scrollRowToVisible(self.showedRows.lowerBound)
         self.updateSelection(to: row, notifySelectionChange: false)
         return row
     }
 
-    func getNumberCandidate(num: Int) -> Int {
-        let nextRow = self.showedRows.lowerBound + num - 1
-        return nextRow
+    func getNumberCandidate(num: Int) -> Int? {
+        guard (0...9).contains(num) else { return nil }
+        let row = self.showedRows.lowerBound + (num == 0 ? 9 : num - 1)
+        return self.candidates.indices.contains(row) ? row : nil
     }
 
     func hide() {
         self.currentSelectedRow = -1
-        self.showedRows = 0...8
+        self.showedRows = 0...9
     }
 
     override var numberOfVisibleRows: Int {
-        min(9, self.tableView.numberOfRows)
+        min(Self.pageSize, self.tableView.numberOfRows)
     }
 
     override func getWindowWidth(maxContentWidth: CGFloat) -> CGFloat {

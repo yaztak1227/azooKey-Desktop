@@ -9,6 +9,7 @@ struct ConfigWindow: View {
     @ConfigState private var punctuationStyle = Config.PunctuationStyle()
     @ConfigState private var typeHalfSpace = Config.TypeHalfSpace()
     @ConfigState private var optionDirectFullWidthInput = Config.OptionDirectFullWidthInput()
+    @ConfigState private var shiftTemporaryEnglishInput = Config.ShiftTemporaryEnglishInput()
     @ConfigState private var zenzaiProfile = Config.ZenzaiProfile()
     @ConfigState private var zenzaiPersonalizationLevel = Config.ZenzaiPersonalizationLevel()
     @ConfigState private var openAiApiKey = Config.OpenAiApiKey()
@@ -23,6 +24,7 @@ struct ConfigWindow: View {
     @ConfigState private var userDictionary = Config.UserDictionary()
     @ConfigState private var systemUserDictionary = Config.SystemUserDictionary()
     @ConfigState private var keyboardLayout = Config.KeyboardLayout()
+    @ConfigState private var keyOperationStyle = Config.KeyOperationStyle()
     @ConfigState private var aiBackend = Config.AIBackendPreference()
     @ConfigState private var transformShortcut = Config.TransformShortcut()
 
@@ -433,6 +435,7 @@ struct ConfigWindow: View {
                 } label: {
                     Text("azooKeyユーザ辞書")
                 }
+                DictionaryLinkControls()
                 LabeledContent {
                     HStack {
                         switch self.systemUserDictionaryUpdateMessage {
@@ -501,9 +504,28 @@ struct ConfigWindow: View {
     private var customizeTabView: some View {
         Form {
             Section {
+                Picker("キー操作", selection: $keyOperationStyle) {
+                    Text("標準").tag(Config.KeyOperationStyle.Value.standard)
+                    Text("ATOK風").tag(Config.KeyOperationStyle.Value.atok)
+                }
+                Button("ATOK風の入力設定を適用") {
+                    keyOperationStyle.value = .atok
+                    inputStyle.value = .default
+                    typeHalfSpace.value = true
+                    punctuationStyle.value = .kutenAndToten
+                    liveConversion.value = false
+                    shiftTemporaryEnglishInput.value = true
+                }
+                .help("ローマ字入力、半角スペース、句読点「、。」、ライブ変換オフ、Shift中は英字入力にします。")
+            } header: {
+                Label("操作スタイル", systemImage: "keyboard")
+            }
+
+            Section {
                 Toggle("円記号の代わりにバックスラッシュを入力", isOn: $typeBackSlash)
                 Toggle("スペースは常に半角を入力", isOn: $typeHalfSpace)
                 Toggle("Optionキーで直接全角英数を入力", isOn: $optionDirectFullWidthInput)
+                Toggle("Shiftキーを押している間は英字を入力", isOn: $shiftTemporaryEnglishInput)
                 Picker("句読点の種類", selection: $punctuationStyle) {
                     Text("、と。").tag(Config.PunctuationStyle.Value.`kutenAndToten`)
                     Text("、と．").tag(Config.PunctuationStyle.Value.periodAndToten)

@@ -27,6 +27,27 @@ func pageKeysOnlyNavigateCandidatesDuringSelection(_ keyCode: UInt16, _ state: I
     }
 }
 
+@Test func zeroSelectsTheTenthCandidateDuringSelection() {
+    let event = KeyEventCore(modifierFlags: [], characters: "0", charactersIgnoringModifiers: "0", keyCode: 29)
+    let action = UserAction.getUserAction(eventCore: event, inputLanguage: .japanese)
+    guard case .number(.zero) = action else {
+        Issue.record("Expected the 0 key to remain a number action, got \(action)")
+        return
+    }
+    let (clientAction, _) = InputState.selecting.event(
+        eventCore: event,
+        userAction: action,
+        inputLanguage: .japanese,
+        liveConversionEnabled: false,
+        enableDebugWindow: false,
+        enableSuggestion: false
+    )
+    guard case .selectNumberCandidate(0) = clientAction else {
+        Issue.record("Expected 0 to select the tenth candidate, got \(clientAction)")
+        return
+    }
+}
+
 @MainActor
 @Test func selectingAdditionalCandidatesShowsAllCharacterStyles() {
     let manager = SegmentsManager(

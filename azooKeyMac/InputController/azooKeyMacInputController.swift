@@ -308,6 +308,20 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             return true
         }
 
+        if Config.ShiftTemporaryEnglishInput().value,
+           let text = ShiftEnglishInputResolver.resolve(
+            characters: event.characters,
+            modifierFlags: eventModifiers,
+            inputLanguage: inputLanguage,
+            inputState: inputState
+           ) {
+            if inputState != .none {
+                _ = self.handleClientAction(.commitMarkedText, clientActionCallback: .transition(.none), client: client)
+            }
+            self.insertTextToClient(text, client: client)
+            return true
+        }
+
         let userAction = UserAction.getUserAction(eventCore: event.keyEventCore, inputLanguage: inputLanguage)
 
         // 英数キー（keyCode 102）の処理
@@ -457,7 +471,8 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
                 self.segmentsManager.requestSelectingRow(row)
             }
         case .selectNumberCandidate(let num):
-            self.segmentsManager.requestSelectingRow(self.candidatesViewController.getNumberCandidate(num: num))
+            guard let row = self.candidatesViewController.getNumberCandidate(num: num) else { return true }
+            self.segmentsManager.requestSelectingRow(row)
             self.submitSelectedCandidate()
             self.segmentsManager.requestResettingSelection()
         case .submitHiraganaCandidate:
@@ -578,10 +593,10 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         client.overrideKeyboard(withKeyboardNamed: Config.KeyboardLayout().value.layoutIdentifier)
         switch language {
         case .english:
-            client.selectMode("dev.ensan.inputmethod.azooKeyMac.Roman")
+            client.selectMode("dev.yaztak1227.inputmethod.azooKeyMac.Roman")
             self.segmentsManager.stopJapaneseInput()
         case .japanese:
-            client.selectMode("dev.ensan.inputmethod.azooKeyMac.Japanese")
+            client.selectMode("dev.yaztak1227.inputmethod.azooKeyMac.Japanese")
         }
     }
 

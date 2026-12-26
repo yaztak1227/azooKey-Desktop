@@ -316,9 +316,9 @@ public enum InputState: Sendable, Hashable {
                 }
             case .number(let num):
                 switch num {
-                case .one, .two, .three, .four, .five, .six, .seven, .eight, .nine:
+                case .one, .two, .three, .four, .five, .six, .seven, .eight, .nine, .zero:
                     return (.selectNumberCandidate(num.intValue), .basedOnSubmitCandidate(ifIsEmpty: .none, ifIsNotEmpty: .previewing))
-                case .zero, .shiftZero:
+                case .shiftZero:
                     return (.commitMarkedTextAndAppendPieceToMarkedText([num.inputPiece]), .transition(.composing))
                 }
             case .editSegment(let count):

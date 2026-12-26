@@ -12,6 +12,7 @@ struct UserDictionaryEditorWindow: View {
 
     @ConfigState private var userDictionary = Config.UserDictionary()
 
+    @State private var importing = false
     @State private var editTargetID: UUID?
     @State private var undoItem: Config.UserDictionaryEntry?
 
@@ -61,7 +62,7 @@ struct UserDictionaryEditorWindow: View {
             Text("ユーザ辞書の設定")
                 .bold()
                 .font(.title)
-            Text("この機能はβ版です。予告なく仕様を変更することがあるほか、最大50件に限定しています。")
+            Text("手動登録は最大50件です。ファイルからの登録は別枠です。")
                 .font(.caption)
             Spacer()
             if let editTargetID {
@@ -95,6 +96,7 @@ struct UserDictionaryEditorWindow: View {
             } else {
                 HStack {
                     Spacer()
+                    Button("ファイルから登録…") { importing = true }
                     Button("追加", systemImage: "plus") {
                         let newItem = Config.UserDictionaryEntry(word: "", reading: "", hint: nil)
                         self.updateUserDictionary { value in
@@ -105,7 +107,7 @@ struct UserDictionaryEditorWindow: View {
                     }
                     .disabled(self.isAdditionDisabled)
                     if self.isAdditionDisabled {
-                        Label("50件を超えています", systemImage: "exclamationmark.octagon")
+                        Label("手動登録の上限です", systemImage: "exclamationmark.octagon")
                             .foregroundStyle(.red)
                     }
                     if let undoItem {
@@ -153,6 +155,7 @@ struct UserDictionaryEditorWindow: View {
             }
             Spacer()
         }
+        .sheet(isPresented: $importing) { DictionaryImportSheet() }
         .frame(minHeight: 300, maxHeight: 600)
         .frame(minWidth: 600, maxWidth: 800)
     }

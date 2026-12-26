@@ -111,10 +111,12 @@ public enum UserAction {
         eventCore: KeyEventCore,
         inputLanguage: InputLanguage,
         typeBackSlash: Bool? = nil,
-        transformShortcut: KeyboardShortcut? = nil
+        transformShortcut: KeyboardShortcut? = nil,
+        keyOperationStyle: Config.KeyOperationStyle.Value? = nil
     ) -> UserAction {
         let typeBackSlash = typeBackSlash ?? Config.TypeBackSlash().value
         let transformShortcut = transformShortcut ?? Config.TransformShortcut().value
+        let keyOperationStyle = keyOperationStyle ?? Config.KeyOperationStyle().value
         // see: https://developer.mozilla.org/ja/docs/Web/API/UI_Events/Keyboard_event_code_values#mac_%E3%81%A7%E3%81%AE%E3%82%B3%E3%83%BC%E3%83%89%E5%80%A4
         func keyMap(_ string: String, invertPunctuation: Bool = false) -> [InputPiece] {
             switch inputLanguage {
@@ -133,6 +135,20 @@ public enum UserAction {
             if logicalKey == transformShortcut.key.lowercased(),
                eventCore.modifierFlags == transformShortcut.modifiers {
                 return .suggest
+            }
+
+            if keyOperationStyle == .atok,
+               inputLanguage == .japanese,
+               eventCore.modifierFlags == [.control] {
+                switch logicalKey {
+                case "u": return .function(.six)
+                case "i": return .function(.seven)
+                case "o": return .function(.eight)
+                case "p": return .function(.nine)
+                case "k": return .editSegment(-1)
+                case "l": return .editSegment(1)
+                default: break
+                }
             }
 
             switch (logicalKey, eventCore.modifierFlags) {
@@ -251,9 +267,11 @@ public enum UserAction {
         case 104: // Lang1/kVK_JIS_Kana
             return .かな
         case 123: // Left
-            return .navigation(.left)
+            return keyOperationStyle == .atok && inputLanguage == .japanese && eventCore.modifierFlags.isEmpty
+                ? .editSegment(-1) : .navigation(.left)
         case 124: // Right
-            return .navigation(.right)
+            return keyOperationStyle == .atok && inputLanguage == .japanese && eventCore.modifierFlags.isEmpty
+                ? .editSegment(1) : .navigation(.right)
         case 125: // Down
             return .navigation(.down)
         case 126: // Up

@@ -10,27 +10,65 @@ public enum CompiledUserDictionaryStore {
         memoryDirectoryURL.appendingPathComponent("UserDictionary", isDirectory: true)
     }
 
+    private static let lock = NSLock()
+
+    private static func load(_ directory: URL) throws -> ImportedDictionary {
+        let url = directory.appendingPathComponent("imported.json")
+        do {
+            return try JSONDecoder().decode(ImportedDictionary.self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return ImportedDictionary()
+        }
+    }
+
+    public static func imported(memoryDirectoryURL: URL) throws -> ImportedDictionary {
+        try load(directoryURL(memoryDirectoryURL: memoryDirectoryURL))
+    }
+
+    private static func existingWords() throws -> [ImportedWord] {
+        func read<T: ConfigItem>(_ item: T) throws -> T.Value {
+            guard let raw = Config.object(forKey: T.key) else { return item.value }
+            guard let data = raw as? Data else { throw DictionaryImportError("既存辞書を読み取れません。") }
+            return try JSONDecoder().decode(T.Value.self, from: data)
+        }
+        let manual = try read(Config.UserDictionary()).items
+        let system = try read(Config.SystemUserDictionary()).items
+        return (manual + system).map { ImportedWord(reading: $0.reading, word: $0.word) }
+    }
+
+    private static func supported() throws -> Set<Character> {
+        guard let url = defaultCharIDFileURL() else { throw DictionaryImportError("変換用の文字表が見つかりません。") }
+        return Set(try String(contentsOf: url, encoding: .utf8))
+    }
+
+    public static func preview(_ rows: [ImportRow], memoryDirectoryURL: URL) throws -> [ImportRow] {
+        let stored = try imported(memoryDirectoryURL: memoryDirectoryURL)
+        return try ImportedDictionary.check(rows, existing: existingWords() + stored.files, supported: supported())
+    }
+
     public static func exportCurrentDictionaries(memoryDirectoryURL: URL) throws {
-        try Self.rebuild(
-            entries: Self.currentEntries(),
-            directoryURL: Self.directoryURL(memoryDirectoryURL: memoryDirectoryURL)
-        )
+        _ = try update(memoryDirectoryURL: memoryDirectoryURL, change: nil)
+    }
+
+    public static func update(memoryDirectoryURL: URL, change: ImportedDictionary.Change?) throws -> [ImportRow] {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = directoryURL(memoryDirectoryURL: memoryDirectoryURL)
+        var stored = try load(url)
+        let existing = try existingWords()
+        let rows = try change.map { try stored.apply($0, existing: existing, supported: supported()) } ?? []
+        var keys = Set((existing + stored.files).map(\.key))
+        let extra = stored.kotonoha.filter { keys.insert($0.key).inserted }
+        let words = existing + stored.files + extra
+        let entries = words.map { item in
+            DicdataElement(word: item.word, ruby: item.reading.toKatakana(), cid: CIDData.固有名詞.cid, mid: MIDData.一般.mid, value: -5)
+        }
+        try rebuild(entries: entries, directoryURL: url, imported: stored)
+        return rows
     }
 
     public static func hasExportedDictionary(memoryDirectoryURL: URL) -> Bool {
         Self.hasCompiledDictionary(at: Self.directoryURL(memoryDirectoryURL: memoryDirectoryURL))
-    }
-
-    private static func currentEntries() -> [DicdataElement] {
-        let userEntries = Config.UserDictionary().value.items.map { item in
-            let ruby = item.reading.toKatakana()
-            return DicdataElement(word: item.word, ruby: ruby, cid: CIDData.固有名詞.cid, mid: MIDData.一般.mid, value: -5)
-        }
-        let systemEntries = Config.SystemUserDictionary().value.items.map { item in
-            let ruby = item.reading.toKatakana()
-            return DicdataElement(word: item.word, ruby: ruby, cid: CIDData.固有名詞.cid, mid: MIDData.一般.mid, value: -5)
-        }
-        return userEntries + systemEntries
     }
 
     static func hasCompiledDictionary(at directoryURL: URL) -> Bool {
@@ -39,7 +77,7 @@ public enum CompiledUserDictionaryStore {
         }
     }
 
-    static func rebuild(entries: [DicdataElement], directoryURL: URL, charIDFileURL: URL? = nil) throws {
+    static func rebuild(entries: [DicdataElement], directoryURL: URL, charIDFileURL: URL? = nil, imported: ImportedDictionary? = nil) throws {
         let fileManager = FileManager.default
         let parentURL = directoryURL.deletingLastPathComponent()
         try fileManager.createDirectory(at: parentURL, withIntermediateDirectories: true)
@@ -70,10 +108,22 @@ public enum CompiledUserDictionaryStore {
                 }
             }
 
-            if fileManager.fileExists(atPath: directoryURL.path) {
-                try fileManager.removeItem(at: directoryURL)
+            if let imported {
+                try JSONEncoder().encode(imported).write(to: temporaryURL.appendingPathComponent("imported.json"))
             }
-            try fileManager.moveItem(at: temporaryURL, to: directoryURL)
+            if fileManager.fileExists(atPath: directoryURL.path) {
+                #if os(macOS)
+                // Publish source entries and compiled shards in one atomic filesystem operation.
+                guard renamex_np(temporaryURL.path, directoryURL.path, UInt32(RENAME_SWAP)) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                try? fileManager.removeItem(at: temporaryURL)
+                #else
+                _ = try fileManager.replaceItemAt(directoryURL, withItemAt: temporaryURL)
+                #endif
+            } else {
+                try fileManager.moveItem(at: temporaryURL, to: directoryURL)
+            }
         } catch {
             try? fileManager.removeItem(at: temporaryURL)
             throw error
