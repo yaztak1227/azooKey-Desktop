@@ -57,6 +57,7 @@ public final class SegmentsManager {
 
     private var composingText: ComposingText = ComposingText()
     private var conversionStartComposingText: ComposingText?
+    private var clauses: ATOKClauses?
     private var temporaryEnglishStart: Int?
     public var isTypingEnglish: Bool { self.temporaryEnglishStart != nil }
 
@@ -78,6 +79,7 @@ public final class SegmentsManager {
     }
     private var rawCandidates: ConversionResult? {
         didSet {
+            self.clauses = nil
             self.liveSelectionCandidates = nil
             self.predictionChoices = nil
             self.atokPredictions = []
@@ -139,6 +141,9 @@ public final class SegmentsManager {
     }
 
     public func firstClauseToCommit(in state: InputState) -> Candidate? {
+        if let clauses {
+            return clauses.joined(selected: selectedCandidate, throughFocus: true, inputCount: composingText.input.count)
+        }
         if state == .selecting || self.isPostConverting { return self.selectedCandidate }
         guard state == .previewing, let preview = self.previewCandidate else { return nil }
         return self.rawCandidates?.firstClauseResults.first {
@@ -147,6 +152,7 @@ public final class SegmentsManager {
     }
 
     public var previewCandidate: Candidate? {
+        if let clauses { return self.selectedCandidate ?? clauses.current.choice }
         if self.isPostConverting { return self.selectedCandidate }
         guard let candidate = self.rawCandidates?.mainResults.first,
               self.composingText.isWholeComposingText(composingCount: candidate.composingCount) else { return nil }
@@ -403,11 +409,12 @@ public final class SegmentsManager {
             self.insertCompositionSeparator(inputStyle: inputStyle, skipUpdate: true)
         }
         self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
-        let count = focused?.composingCount ?? .inputCount(self.composingText.input.count)
-        var remaining = self.composingText
+        let count = clauses.map { ComposingCount.surfaceCount($0.current.reading.count) }
+            ?? focused?.composingCount ?? .inputCount(self.composingText.input.count)
+        var target = self.focusedInput()
+        var remaining = target
         remaining.prefixComplete(composingCount: count)
-        let reading = String(self.convertTarget.dropLast(remaining.convertTarget.count))
-        var target = self.composingText
+        let reading = String(target.convertTarget.dropLast(remaining.convertTarget.count))
         _ = target.moveCursorFromCursorPosition(count: reading.count - target.convertTargetCursorPosition)
         let raw = target.prefixToCursorPosition().input.map(\.piece).inputString(preferIntention: false)
         let repeated = previous?.function == function
@@ -517,7 +524,8 @@ public final class SegmentsManager {
     }
 
     @MainActor
-    public func editSegment(count: Int) {
+    public func editSegment(count: Int, atok: Bool = false) {
+        if atok && self.resizeATOKClause(by: count) { return }
         self.endTemporaryEnglish()
         self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
         // 現在選ばれているprefix candidateが存在する場合、まずそれに合わせてカーソルを移動する
@@ -655,6 +663,9 @@ public final class SegmentsManager {
     }
 
     private var rawCandidatesList: [Candidate]? {
+        if let clauses {
+            return clauses.alternatives.isEmpty ? [clauses.current.choice] : clauses.alternatives
+        }
         if let liveSelectionCandidates {
             return liveSelectionCandidates
         }
@@ -826,7 +837,11 @@ public final class SegmentsManager {
     }
 
     @MainActor
-    public func enterCandidateSelection(from inputState: InputState, inputStyle: InputStyle) {
+    public func enterCandidateSelection(from inputState: InputState, inputStyle: InputStyle, atok: Bool = false) {
+        if clauses != nil {
+            self.loadClauseChoices()
+            return
+        }
         if let postConversion, postConversion.choices.count > 1 {
             self.shouldShowCandidateWindow = true
             return
@@ -843,6 +858,13 @@ public final class SegmentsManager {
         }
         self.insertCompositionSeparator(inputStyle: inputStyle, skipUpdate: true)
         self.update(requestRichCandidates: true)
+        if atok {
+            self.beginATOKClauses()
+            if clauses != nil {
+                self.loadClauseChoices()
+                return
+            }
+        }
 
         guard let live else {
             return
@@ -881,6 +903,17 @@ public final class SegmentsManager {
         self.recordCandidateCommit(candidate)
         self.composingText.prefixComplete(composingCount: candidate.composingCount)
 
+        if let clauses, !self.composingText.isEmpty {
+            let rest = Array(clauses.parts.dropFirst(clauses.focus + 1))
+            if !rest.isEmpty && rest.map(\.reading).joined() == self.convertTarget {
+                self.rawCandidates = nil
+                self.clauses = ATOKClauses(parts: rest)
+                self.conversionStartComposingText = self.composingText
+                self.shouldShowCandidateWindow = false
+                self.requestResettingSelection()
+                return
+            }
+        }
         if !self.composingText.isEmpty {
             // カーソルを右端に移動する
             _ = self.composingText.moveCursorFromCursorPosition(count: self.composingText.convertTarget.count - self.composingText.convertTargetCursorPosition)
@@ -1087,7 +1120,7 @@ public final class SegmentsManager {
         let targetComposingText: ComposingText
         switch inputState {
         case .selecting:
-            targetComposingText = self.composingText.prefixToCursorPosition()
+            targetComposingText = self.focusedInput().prefixToCursorPosition()
         case .composing, .previewing, .none, .replaceSuggestion, .attachDiacritic, .unicodeInput:
             targetComposingText = self.composingText
         }
@@ -1157,8 +1190,9 @@ public final class SegmentsManager {
     public func commitMarkedText(inputState: InputState, learn: Bool = true) -> String {
         let markedText = self.getCurrentMarkedText(inputState: inputState)
         let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
-        // The inserted text may include unconverted kana after the selected candidate.
-        let candidate = if inputState == .selecting || self.postConversion != nil {
+        let candidate = if let clauses {
+            clauses.joined(selected: selectedCandidate, throughFocus: false, inputCount: composingText.input.count)
+        } else if inputState == .selecting || self.postConversion != nil {
             self.selectedCandidate
         } else {
             self.candidates?.first(where: { $0.text == text })
@@ -1428,6 +1462,18 @@ public final class SegmentsManager {
     }
 
     public func getCurrentMarkedText(inputState: InputState) -> MarkedText {
+        if let clauses, inputState == .previewing || inputState == .selecting {
+            if let index = selectionIndex, let candidates, !candidates.isEmpty {
+                selectionIndex = min(index, candidates.count - 1)
+            }
+            let prefix = clauses.prefix
+            let focused = self.selectedCandidate?.text ?? clauses.current.choice.text
+            return MarkedText(text: [
+                .init(content: prefix, focus: .unfocused),
+                .init(content: focused, focus: .focused),
+                .init(content: clauses.suffix, focus: .unfocused)
+            ], selectionRange: NSRange(location: prefix.utf16.count + focused.utf16.count, length: 0))
+        }
         switch inputState {
         case .none, .attachDiacritic:
             return MarkedText(text: [], selectionRange: .notFound)
@@ -1492,6 +1538,142 @@ public final class SegmentsManager {
                 selectionRange: NSRange(location: displayText.count, length: 0)
             )
         }
+    }
+}
+
+extension SegmentsManager {
+    /// 元のキー列を残したまま、注目文節だけを後変換に渡す。
+    private func focusedInput() -> ComposingText {
+        guard let clauses else { return composingText }
+        var input = composingText
+        if clauses.start > 0 { input.prefixComplete(composingCount: .surfaceCount(clauses.start)) }
+        _ = input.moveCursorFromCursorPosition(count: clauses.current.reading.count - input.convertTargetCursorPosition)
+        return input.prefixToCursorPosition()
+    }
+
+    public var focusedClauseOffset: Int { clauses?.prefix.utf16.count ?? 0 }
+
+    @MainActor
+    public func beginATOKClauses() {
+        guard clauses == nil, !isPostConverting, !isSelectingPrediction,
+              !didExperienceSegmentEdition, let preview = previewCandidate else { return }
+        let initial = ATOKClauses.split(preview, reading: convertTarget)
+        let parts: [ATOKClauses.Part]
+        if convertTarget.count >= 4, !preview.data.contains(where: { $0.metadata.contains(.isFromUserDictionary) }),
+           initial.count == 1 || preview.data.contains(where: { $0.metadata.contains(.isLearned) }) {
+            let references = dictionaryClauses(convertTarget)
+            parts = ATOKClauses.restoringBoundaries(of: preview, reading: convertTarget, alternatives: references)
+        } else {
+            parts = initial
+        }
+        guard parts.count > 1 else { return }
+        clauses = ATOKClauses(parts: parts, original: preview)
+        requestResettingSelection()
+    }
+
+    // 学習済みの語句が一つに結合されても、元の辞書から区切りと同音異義語を取り出す。
+    // 本文の変換セッションや学習設定は変更しない。
+    @MainActor private static let clauseConverter = KanaKanjiConverter.withDefaultDictionary()
+
+    @MainActor
+    private func dictionaryClauses(_ reading: String) -> [Candidate] {
+        var input = ComposingText()
+        input.insertAtCursorPosition(reading, inputStyle: .direct)
+        var request = options(leftSideContext: nil, rightSideContext: nil, requestRichCandidates: false,
+                              requireJapanesePrediction: .disabled, requireEnglishPrediction: .disabled)
+        request.zenzaiMode = .off
+        request.learningType = .nothing
+        let converter = Self.clauseConverter
+        defer { converter.stopComposition() }
+        return converter.requestCandidates(input, options: request).mainResults.filter {
+            !$0.text.isEmpty && input.isWholeComposingText(composingCount: $0.composingCount)
+        }
+    }
+
+    @MainActor
+    private func clauseCandidates(_ reading: String, rich: Bool) -> [Candidate] {
+        var input = ComposingText()
+        input.insertAtCursorPosition(reading, inputStyle: .direct)
+        let left = (getCleanLeftSideContext(maxCount: ContextLength.conversion) ?? "") + (clauses?.prefix ?? "")
+        let options = self.options(
+            leftSideContext: String(left.suffix(ContextLength.conversion)),
+            rightSideContext: getCleanRightSideContext(maxCount: ContextLength.conversion),
+            requestRichCandidates: rich, requireJapanesePrediction: .disabled, requireEnglishPrediction: .disabled
+        )
+        return withConverter { $0.requestCandidates(input, options: options).mainResults }
+            .filter { !$0.text.isEmpty && input.isWholeComposingText(composingCount: $0.composingCount) }
+    }
+
+    @MainActor
+    private func loadClauseChoices(_ available: [Candidate]? = nil) {
+        guard var session = clauses else { return }
+        let choice = selectedCandidate ?? session.current.choice
+        session.parts[session.focus].choice = choice
+        var seen: Set<String> = [choice.text]
+        let candidates = available ?? clauseCandidates(session.current.reading, rich: true)
+        let fallback = context.useZenzai ? dictionaryClauses(session.current.reading) : []
+        session.alternatives = [choice] + (candidates.prefix(3) + fallback + candidates.dropFirst(3)).filter {
+            seen.insert($0.text).inserted
+        }
+        clauses = session
+        postConversion = nil
+        requestResettingSelection()
+        selectionIndex = 0
+        shouldShowCandidateWindow = true
+    }
+
+    /// 移動では変換を確定せず、離れる文節の選択を記憶する。
+    @MainActor
+    public func moveClause(_ direction: Int) -> Bool {
+        guard var session = clauses else { return false }
+        let index: Int
+        switch direction {
+        case .min: index = 0
+        case .max: index = session.parts.count - 1
+        default: index = session.focus + direction
+        }
+        guard session.parts.indices.contains(index), index != session.focus else { return false }
+        if let selectedCandidate { session.parts[session.focus].choice = selectedCandidate }
+        session.focus = index
+        session.alternatives = []
+        clauses = session
+        postConversion = nil
+        requestResettingSelection()
+        shouldShowCandidateWindow = false
+        return true
+    }
+
+    /// 境界の変更は注目文節とその直後の読みだけに適用し、他の選択を維持する。
+    @MainActor
+    private func resizeATOKClause(by delta: Int) -> Bool {
+        if clauses == nil, let preview = previewCandidate, !isSelectingPrediction, !isPostConverting {
+            clauses = ATOKClauses(parts: ATOKClauses.split(preview, reading: convertTarget), original: preview)
+        }
+        guard var session = clauses else { return false }
+        let index = session.focus
+        let end = min(index + 2, session.parts.count)
+        let pair = session.parts[index..<end].map(\.reading).joined()
+        let length = session.current.reading.count + delta
+        guard (1...pair.count).contains(length) else {
+            if !shouldShowCandidateWindow { loadClauseChoices() }
+            return true
+        }
+        let left = String(pair.prefix(length))
+        let right = String(pair.dropFirst(length))
+        let choices = clauseCandidates(left, rich: true)
+        guard let first = choices.first else { return true }
+        var replacement = [ATOKClauses.Part(reading: left, choice: first)]
+        if !right.isEmpty {
+            guard let next = clauseCandidates(right, rich: false).first else { return true }
+            replacement += ATOKClauses.split(next, reading: right)
+        }
+        session.parts.replaceSubrange(index..<end, with: replacement)
+        session.alternatives = []
+        clauses = session
+        postConversion = nil
+        requestResettingSelection()
+        loadClauseChoices(choices)
+        return true
     }
 }
 

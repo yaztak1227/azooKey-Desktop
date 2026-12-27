@@ -19,17 +19,15 @@ public struct ATOKInputContext {
     public var shiftEnglishEnabled: Bool
     public var typingEnglish: Bool
     public var spaceInsertsBlank: Bool
-    public var postConversion: Bool
     public var hasPredictions: Bool
     public var selectingPrediction: Bool
 
     public init(shiftEnglishEnabled: Bool = false, typingEnglish: Bool = false,
-                spaceInsertsBlank: Bool = false, postConversion: Bool = false,
+                spaceInsertsBlank: Bool = false,
                 hasPredictions: Bool = false, selectingPrediction: Bool = false) {
         self.shiftEnglishEnabled = shiftEnglishEnabled
         self.typingEnglish = typingEnglish
         self.spaceInsertsBlank = spaceInsertsBlank
-        self.postConversion = postConversion
         self.hasPredictions = hasPredictions
         self.selectingPrediction = selectingPrediction
     }
@@ -73,6 +71,16 @@ public struct ATOKInputContext {
             }
         }
         if converting {
+            if !selectingPrediction && (event.keyCode == 123 || event.keyCode == 124) {
+                let forward = event.keyCode == 124
+                if flags == [.shift] { return (.moveClause(forward ? 1 : -1), .fallthrough) }
+                if flags == [.control] || flags == [.option] {
+                    return (.moveClause(forward ? .max : .min), .fallthrough)
+                }
+            }
+            if case .enter = action, !flags.contains(.option), !selectingPrediction {
+                return (.commitMarkedText, .transition(.none))
+            }
             // 推測候補の選択中だけは ↓ も次候補へ進む。通常の変換中は部分確定。
             if selectingPrediction {
                 if case .tab = action, flags.isSubset(of: [.shift]) {
@@ -136,8 +144,6 @@ public struct ATOKInputContext {
             return (.cancelConversion, .transition(.composing))
         case .unknown where converting && flags == [.control, .shift] && event.charactersIgnoringModifiers?.lowercased() == "j":
             return (.cancelConversion, .transition(.composing))
-        case .enter where postConversion:
-            return (.commitMarkedText, .transition(.none))
         case .かな where english:
             return (.endTemporaryEnglish, .fallthrough)
         case .navigation(.up) where state == .previewing:

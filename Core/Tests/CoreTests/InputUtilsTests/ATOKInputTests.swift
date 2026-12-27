@@ -234,3 +234,20 @@ func functionKeysNeverCommitATOKConversion(_ state: InputState) {
     #expect(!manager.isEmpty)
     #expect(manager.convertTarget.hasSuffix("です"))
 }
+
+@Test(arguments: [InputState.previewing, .selecting])
+func atokClauseKeysAndFullCommit(_ state: InputState) {
+    guard case (.moveClause(-1), _) = route(state, 123, nil, [.shift]),
+          case (.moveClause(1), _) = route(state, 124, nil, [.shift]),
+          case (.moveClause(.min), _) = route(state, 123, nil, [.control]),
+          case (.moveClause(.max), _) = route(state, 124, nil, [.option]),
+          case (.commitMarkedText, .transition(.none)) = route(state, 36, "\r"),
+          case (.commitMarkedText, .transition(.none)) = route(state, 76, "\r"),
+          case (.commitMarkedText, .transition(.none)) = route(state, 46, "m", [.control]),
+          case (.commitWithoutLearning, _) = route(state, 36, "\r", [.option]),
+          case (.submitFirstClause, _) = route(state, 125, nil),
+          case (.submitSelectedCandidate, _) = route(.selecting, 36, "\r", style: .standard) else {
+        Issue.record("文節移動または全文確定のキー割り当てが異なります")
+        return
+    }
+}

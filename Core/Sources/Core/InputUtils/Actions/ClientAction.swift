@@ -17,6 +17,7 @@ public enum ClientAction {
     case scrollDictionaryComment(Int)
     case editDictionary
     case moveReadingCursor(Int)
+    case moveClause(Int)
     case deleteForward
     case commitWithoutLearning
     case submitFirstClause

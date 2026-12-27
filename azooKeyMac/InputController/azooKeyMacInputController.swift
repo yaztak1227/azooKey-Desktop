@@ -433,7 +433,6 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             atok: .init(shiftEnglishEnabled: allowsEnglish,
                         typingEnglish: self.segmentsManager.isTypingEnglish,
                         spaceInsertsBlank: Config.EnglishSpaceInsertsBlank().value,
-                        postConversion: self.segmentsManager.isPostConverting,
                         hasPredictions: self.segmentsManager.hasATOKPredictions,
                         selectingPrediction: self.segmentsManager.isSelectingPrediction)
         )
@@ -476,6 +475,8 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         case .editDictionary:
             self.openDictionaryEditor(self)
             return true
+        case .moveClause(let direction):
+            if self.segmentsManager.moveClause(direction) { self.inputState = .previewing }
         case .moveReadingCursor(let count):
             self.segmentsManager.moveReadingCursor(count)
         case .deleteForward:
@@ -500,13 +501,14 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
                 function, from: self.inputState, inputStyle: self.inputStyle, showChoices: showChoices
             )
         case .enterPreviousCandidateMode:
-            self.segmentsManager.enterCandidateSelection(from: self.inputState, inputStyle: self.inputStyle)
+            self.segmentsManager.enterCandidateSelection(from: self.inputState, inputStyle: self.inputStyle, atok: Config.KeyOperationStyle().value == .atok)
             self.segmentsManager.requestSelectingPrevCandidate()
         case .enterFirstCandidatePreviewMode:
             self.segmentsManager.insertCompositionSeparator(inputStyle: self.inputStyle, skipUpdate: false)
+            if Config.KeyOperationStyle().value == .atok { self.segmentsManager.beginATOKClauses() }
             self.segmentsManager.requestSetCandidateWindowState(visible: false)
         case .enterCandidateSelectionMode:
-            self.segmentsManager.enterCandidateSelection(from: self.inputState, inputStyle: self.inputStyle)
+            self.segmentsManager.enterCandidateSelection(from: self.inputState, inputStyle: self.inputStyle, atok: Config.KeyOperationStyle().value == .atok)
         case .appendToMarkedText(let string):
             // 英語モードの場合は.directでローマ字変換せずそのまま入力
             let inputStyle: InputStyle = self.inputLanguage == .english ? .direct : self.inputStyle
@@ -518,7 +520,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         case .insertWithoutMarkedText(let string):
             self.insertTextToClient(string, client: client)
         case .editSegment(let count):
-            self.segmentsManager.editSegment(count: count)
+            self.segmentsManager.editSegment(count: count, atok: Config.KeyOperationStyle().value == .atok)
         case .commitMarkedText:
             let text = self.segmentsManager.commitMarkedText(inputState: self.inputState)
             self.insertTextToClient(text, client: client)
@@ -713,7 +715,15 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             index = 0
         }
         var rect: NSRect = .zero
-        self.client().attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        let offset = self.segmentsManager.focusedClauseOffset
+        var anchor = 0
+        if offset > 0 {
+            let marked = self.client().markedRange()
+            if marked.location != NSNotFound, offset < marked.length {
+                anchor = marked.location + offset
+            }
+        }
+        self.client().attributes(forCharacterIndex: anchor, lineHeightRectangle: &rect)
         self.candidatesViewController.showCandidateIndex = self.inputState == .selecting
         self.candidatesViewController.updateCandidatePresentations(presentations, selectionIndex: index, cursorLocation: rect.origin)
         self.candidatesWindow.orderFront(nil)
@@ -924,7 +934,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
 
     @MainActor
     func submitSelectedCandidate() {
-        if let candidate = self.segmentsManager.selectedCandidate {
+        if let candidate = self.segmentsManager.firstClauseToCommit(in: .selecting) {
             self.submitCandidate(candidate)
             self.segmentsManager.requestResettingSelection()
         }
