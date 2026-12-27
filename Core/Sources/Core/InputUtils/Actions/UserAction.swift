@@ -145,6 +145,7 @@ public enum UserAction {
                 case "i": return .function(.seven)
                 case "o": return .function(.eight)
                 case "p": return .function(.nine)
+                case "@": return .function(.ten)
                 case "k": return .editSegment(-1)
                 case "l": return .editSegment(1)
                 default: break

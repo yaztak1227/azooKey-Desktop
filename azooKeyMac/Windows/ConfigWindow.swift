@@ -3,6 +3,13 @@ import Core
 import SwiftUI
 
 struct ConfigWindow: View {
+    static let showInputSettings = Notification.Name("ConfigWindow.showInputSettings")
+
+    init(showInputSettings: Bool = false) {
+        _selectedTab = State(initialValue: showInputSettings ? .customize : .basic)
+    }
+
+    @ConfigState private var englishSpaceInsertsBlank = Config.EnglishSpaceInsertsBlank()
     @ConfigState private var liveConversion = Config.LiveConversion()
     @ConfigState private var inputStyle = Config.InputStyle()
     @ConfigState private var typeBackSlash = Config.TypeBackSlash()
@@ -318,6 +325,9 @@ struct ConfigWindow: View {
             }
         }
         .frame(width: 600, height: 500)
+        .onReceive(NotificationCenter.default.publisher(for: Self.showInputSettings)) { _ in
+            selectedTab = .customize
+        }
         .sheet(isPresented: $showingRomajiTableEditor) {
             RomajiTableEditorWindow(base: CustomInputTableStore.loadTable()) { exported in
                 do {
@@ -499,6 +509,37 @@ struct ConfigWindow: View {
         .scrollContentBackground(.hidden)
     }
 
+    @ViewBuilder
+    private var atokOptions: some View {
+        Toggle("Shift＋A〜Zで一時的に英語入力に切り替える", isOn: $shiftTemporaryEnglishInput)
+        if shiftTemporaryEnglishInput.value {
+            if inputStyle.value == .defaultKanaUS || inputStyle.value == .defaultKanaJIS {
+                Text("一時英語入力を使うには、入力方式をローマ字入力にしてください。")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Shift＋A のあとに pple と打つと Apple になります。Shift単独または「かな」で日本語に戻り、Returnで確定します。")
+                    .font(.callout).foregroundStyle(.secondary)
+                Picker("英語入力中のスペース", selection: $englishSpaceInsertsBlank) {
+                    Text("大文字・小文字の候補を表示").tag(false)
+                    Text("半角スペースを入力").tag(true)
+                }
+            }
+        }
+        DisclosureGroup("変換キーの使い方") {
+            LabeledContent("F6 ／ F7 ／ F8", value: "ひらがな ／ カタカナ ／ 半角カナ")
+            LabeledContent("F9 ／ F10", value: "全角英字 ／ 半角英字")
+            LabeledContent("F10を繰り返す", value: "tomato → TOMATO → Tomato")
+            LabeledContent("F7を繰り返す", value: "末尾からひらがなに戻す")
+            LabeledContent("← ／ →", value: "文節を短く ／ 長くする")
+            LabeledContent("Space ／ Shift＋Space", value: "次の候補 ／ 前の候補")
+            LabeledContent("Option＋Space ／ ＋Shift", value: "次のページ ／ 前のページ")
+            LabeledContent("1〜9 ／ 0", value: "表示中の候補を選択（0は10番目）")
+            LabeledContent("Delete ／ Esc", value: "変換を取り消して読みに戻す")
+            Text("Fキーで変換したあとも表記を変えられます。Returnで確定します。音量などが変わる場合は、fnキーと一緒に押してください。")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
     // MARK: - カスタマイズタブ
     @ViewBuilder
     private var customizeTabView: some View {
@@ -516,7 +557,12 @@ struct ConfigWindow: View {
                     liveConversion.value = false
                     shiftTemporaryEnglishInput.value = true
                 }
-                .help("ローマ字入力、半角スペース、句読点「、。」、ライブ変換オフ、Shift中は英字入力にします。")
+                .help("ローマ字入力、半角スペース、句読点「、。」、ライブ変換オフ、Shift＋英字で一時英語入力にします。")
+                if keyOperationStyle.value == .atok {
+                    atokOptions
+                } else {
+                    Toggle("Shiftキーを押している間は英字を入力", isOn: $shiftTemporaryEnglishInput)
+                }
             } header: {
                 Label("操作スタイル", systemImage: "keyboard")
             }
@@ -525,7 +571,6 @@ struct ConfigWindow: View {
                 Toggle("円記号の代わりにバックスラッシュを入力", isOn: $typeBackSlash)
                 Toggle("スペースは常に半角を入力", isOn: $typeHalfSpace)
                 Toggle("Optionキーで直接全角英数を入力", isOn: $optionDirectFullWidthInput)
-                Toggle("Shiftキーを押している間は英字を入力", isOn: $shiftTemporaryEnglishInput)
                 Picker("句読点の種類", selection: $punctuationStyle) {
                     Text("、と。").tag(Config.PunctuationStyle.Value.`kutenAndToten`)
                     Text("、と．").tag(Config.PunctuationStyle.Value.periodAndToten)

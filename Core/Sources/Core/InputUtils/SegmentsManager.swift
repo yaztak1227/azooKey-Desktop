@@ -56,6 +56,17 @@ public final class SegmentsManager {
 
     private var composingText: ComposingText = ComposingText()
     private var conversionStartComposingText: ComposingText?
+    private var temporaryEnglishStart: Int?
+    public var isTypingEnglish: Bool { self.temporaryEnglishStart != nil }
+
+    private struct PostConversion {
+        let function: UserAction.Function
+        let choices: [Candidate]
+        let kanaSuffix: Int
+    }
+    private var postConversion: PostConversion?
+    public var isPostConverting: Bool { self.postConversion != nil }
+
     private var lastInputStyle: InputStyle = .direct
 
     private var liveConversionEnabled: Bool {
@@ -295,6 +306,8 @@ public final class SegmentsManager {
     @MainActor
     /// この入力を打ち切る
     public func stopComposition() {
+        self.temporaryEnglishStart = nil
+        self.postConversion = nil
         self.cancelTypoPreparation()
         self.typoCompositionID = UUID()
         self.composingText.stopComposition()
@@ -314,6 +327,8 @@ public final class SegmentsManager {
     @MainActor
     /// 日本語入力自体をやめる
     public func stopJapaneseInput() {
+        self.temporaryEnglishStart = nil
+        self.postConversion = nil
         self.cancelTypoPreparation()
         self.typoCompositionID = UUID()
         self.rawCandidates = nil
@@ -327,6 +342,80 @@ public final class SegmentsManager {
         self.backspaceAdjustedPredictionCandidate = nil
         self.backspaceTypoCorrectionLock = nil
         self.lastInputStyle = .direct
+    }
+
+    /// 英字も未確定のまま保持し、直前の日本語や英字の大小を変えない。
+    @MainActor
+    public func appendTemporaryEnglish(_ text: String) {
+        if self.temporaryEnglishStart == nil {
+            self.cancelTypoPreparation()
+            self.temporaryEnglishStart = self.convertTarget.count
+            self.conversionStartComposingText = nil
+            self.rawCandidates = nil
+            self.requestResettingSelection()
+            self.backspaceAdjustedPredictionCandidate = nil
+            self.backspaceTypoCorrectionLock = nil
+            self.shouldShowCandidateWindow = false
+        }
+        self.composingText.insertAtCursorPosition(text, inputStyle: .direct)
+        self.lastOperation = .insert
+    }
+
+    public func endTemporaryEnglish() {
+        self.temporaryEnglishStart = nil
+    }
+
+    /// 元のキー列を維持し、文字種の切替や大小変換は表示する候補だけを変更する。
+    @MainActor
+    public func postConvert(_ function: UserAction.Function, from state: InputState,
+                            inputStyle: InputStyle, showChoices: Bool = false) -> InputState {
+        guard !self.isEmpty else { return .none }
+        let previous = self.postConversion
+        let focused = state == .selecting || previous != nil ? self.selectedCandidate : nil
+        if state == .composing && !self.isTypingEnglish {
+            self.insertCompositionSeparator(inputStyle: inputStyle, skipUpdate: true)
+        }
+        self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
+        let count = focused?.composingCount ?? .inputCount(self.composingText.input.count)
+        var remaining = self.composingText
+        remaining.prefixComplete(composingCount: count)
+        let reading = String(self.convertTarget.dropLast(remaining.convertTarget.count))
+        var target = self.composingText
+        _ = target.moveCursorFromCursorPosition(count: reading.count - target.convertTargetCursorPosition)
+        let raw = target.prefixToCursorPosition().input.map(\.piece).inputString(preferIntention: false)
+        let repeated = previous?.function == function
+        var suffix = 0
+        let texts: [String]
+        switch function {
+        case .six:
+            texts = [reading.toHiragana()]
+        case .seven:
+            if repeated, !reading.isEmpty {
+                suffix = ((previous?.kanaSuffix ?? 0) + 1) % reading.count
+            }
+            texts = [String(reading.dropLast(suffix)).toKatakana() + String(reading.suffix(suffix)).toHiragana()]
+        case .eight:
+            texts = [reading.toKatakana().applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? reading]
+        case .nine, .ten:
+            let prefix = String(reading.prefix(self.temporaryEnglishStart ?? 0))
+            let letters = self.isTypingEnglish ? String(reading.dropFirst(prefix.count)) : raw
+            let half = letters.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? letters
+            texts = ATOKLetterCase.variants(half).map { variant in
+                let roman = function == .nine ? variant.applyingTransform(.fullwidthToHalfwidth, reverse: true) ?? variant : variant
+                return prefix + roman
+            }
+        }
+        let choices = texts.map { text in
+            Candidate(text: text, value: 0, composingCount: count, lastMid: 0, data: [
+                DicdataElement(word: text, ruby: reading.toKatakana(), cid: CIDData.固有名詞.cid, mid: MIDData.一般.mid, value: 0)
+            ])
+        }
+        let index = repeated ? ((self.selectionIndex ?? 0) + 1) % choices.count : 0
+        self.resetAdditionalCandidates()
+        self.postConversion = PostConversion(function: function, choices: choices, kanaSuffix: suffix)
+        self.selectionIndex = index
+        self.shouldShowCandidateWindow = (showChoices || repeated) && choices.count > 1
+        return self.shouldShowCandidateWindow ? .selecting : .previewing
     }
 
     /// 変換キーを押したタイミングで入力の区切りを示す
@@ -372,6 +461,7 @@ public final class SegmentsManager {
     /// 候補選択や文節編集を取り消し、変換開始時の未確定入力へ戻す。
     @MainActor
     public func cancelConversion() {
+        self.postConversion = nil
         guard let original = self.conversionStartComposingText else {
             self.requestSetCandidateWindowState(visible: false)
             self.requestResettingSelection()
@@ -387,11 +477,16 @@ public final class SegmentsManager {
         self.resetAdditionalCandidates()
         self.backspaceAdjustedPredictionCandidate = nil
         self.backspaceTypoCorrectionLock = nil
-        self.updateRawCandidate()
+        if self.isTypingEnglish {
+            self.rawCandidates = nil
+        } else {
+            self.updateRawCandidate()
+        }
     }
 
     @MainActor
     public func editSegment(count: Int) {
+        self.endTemporaryEnglish()
         self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
         // 現在選ばれているprefix candidateが存在する場合、まずそれに合わせてカーソルを移動する
         if let selectionIndex, let candidates, candidates.indices.contains(selectionIndex) {
@@ -424,6 +519,13 @@ public final class SegmentsManager {
 
     @MainActor
     public func deleteBackwardFromCursorPosition(count: Int = 1) {
+        if let start = self.temporaryEnglishStart {
+            self.composingText.deleteBackwardFromCursorPosition(count: count)
+            if self.convertTarget.count <= start {
+                self.endTemporaryEnglish()
+            }
+            return
+        }
         self.conversionStartComposingText = nil
         let prepared = self.preparedTypoCorrection
         self.cancelTypoPreparation()
@@ -488,6 +590,7 @@ public final class SegmentsManager {
     }
 
     private var candidates: [Candidate]? {
+        if let postConversion { return postConversion.choices }
         guard let rawCandidates = self.rawCandidatesList else {
             return self.isShowingAdditionalCandidates
                 ? self.additionalCandidatesForSelectionIndex
@@ -586,6 +689,7 @@ public final class SegmentsManager {
         forcedLeftSideContext: String? = nil,
         forcedRightSideContext: String? = nil
     ) {
+        self.postConversion = nil
         if self.lastOperation != .delete {
             self.backspaceAdjustedPredictionCandidate = nil
             self.backspaceTypoCorrectionLock = nil
@@ -631,9 +735,12 @@ public final class SegmentsManager {
 
         let leftSideContext = forcedLeftSideContext ?? self.getCleanLeftSideContext(maxCount: ContextLength.conversion)
         let rightSideContext = forcedRightSideContext ?? self.getCleanRightSideContext(maxCount: ContextLength.conversion)
-        let result = self.withConverter { converter in
+        // 変換器はカーソルより右も変換するので、文節を指定したときは対象の読みだけを渡す。
+        let limited = self.didExperienceSegmentEdition && !self.composingText.isAtEndIndex
+        let target = limited ? self.composingText.prefixToCursorPosition() : self.composingText
+        var result = self.withConverter { converter in
             converter.requestCandidates(
-                self.composingText,
+                target,
                 options: options(
                     leftSideContext: leftSideContext,
                     rightSideContext: rightSideContext,
@@ -642,6 +749,12 @@ public final class SegmentsManager {
                     requireEnglishPrediction: Config.DebugPredictiveTyping().value ? .manualMix : .disabled
                 )
             )
+        }
+        if limited {
+            // 「きゃ」の途中など、切り出しで元のキー数が変わる場合も後続の読みを残す。
+            for index in result.mainResults.indices {
+                result.mainResults[index].composingCount = .surfaceCount(target.convertTarget.count)
+            }
         }
         self.rawCandidates = result
     }
@@ -653,6 +766,12 @@ public final class SegmentsManager {
 
     @MainActor
     public func enterCandidateSelection(from inputState: InputState, inputStyle: InputStyle) {
+        if let postConversion, postConversion.choices.count > 1 {
+            self.shouldShowCandidateWindow = true
+            return
+        }
+        self.postConversion = nil
+        self.endTemporaryEnglish()
         let reading = self.composingText.convertTarget
         let live: Candidate? = if inputState == .composing,
                                   let candidate = self.liveDisplayedCandidate,
@@ -696,6 +815,8 @@ public final class SegmentsManager {
 
     /// - note: 画面更新との整合性を保つため、この関数の実行前に左文脈を取得し、これを引数として与える
     @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String) {
+        self.postConversion = nil
+        self.temporaryEnglishStart = nil
         self.recordCandidateCommit(candidate)
         self.composingText.prefixComplete(composingCount: candidate.composingCount)
 
@@ -707,6 +828,8 @@ public final class SegmentsManager {
             self.shouldShowCandidateWindow = true
             self.selectionIndex = nil
             self.updateRawCandidate(requestRichCandidates: true, forcedLeftSideContext: leftSideContext + candidate.text)
+        } else {
+            self.stopComposition()
         }
     }
 
@@ -733,6 +856,10 @@ public final class SegmentsManager {
 
     @MainActor
     public func requestSelectingNextCandidate() {
+        if let postConversion {
+            self.selectionIndex = ((self.selectionIndex ?? 0) + 1) % postConversion.choices.count
+            return
+        }
         self.isFixingAdditionalCandidateTop = false
         self.selectionIndex = (self.selectionIndex ?? -1) + 1
     }
@@ -740,6 +867,11 @@ public final class SegmentsManager {
     @MainActor
     public func requestSelectingPrevCandidate() {
         let selectionIndex = self.selectionIndex ?? 0
+        if let postConversion {
+            let count = postConversion.choices.count
+            self.selectionIndex = (selectionIndex + count - 1) % count
+            return
+        }
 
         if self.isFixingAdditionalCandidateTop && self.isShowingAdditionalCandidates {
             if self.candidateOffsetByAdditionalCandidates < self.additionalCandidates.count {
@@ -769,6 +901,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func requestSelectingAdditionalCandidates() {
+        guard self.postConversion == nil else { return }
         self.showAdditionalCandidatesIfNeeded()
         guard self.isShowingAdditionalCandidates else {
             return
@@ -811,7 +944,7 @@ public final class SegmentsManager {
         case .none, .previewing, .replaceSuggestion, .attachDiacritic, .unicodeInput:
             return .hidden
         case .composing:
-            if !self.liveConversionEnabled, let firstCandidate = self.rawCandidates?.mainResults.first {
+            if self.shouldShowCandidateWindow, !self.liveConversionEnabled, let firstCandidate = self.rawCandidates?.mainResults.first {
                 return .composing([firstCandidate], selectionIndex: 0)
             } else {
                 return .hidden
@@ -964,7 +1097,7 @@ public final class SegmentsManager {
         let markedText = self.getCurrentMarkedText(inputState: inputState)
         let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
         // The inserted text may include unconverted kana after the selected candidate.
-        let candidate = if inputState == .selecting {
+        let candidate = if inputState == .selecting || self.postConversion != nil {
             self.selectedCandidate
         } else {
             self.candidates?.first(where: { $0.text == text })
@@ -1210,9 +1343,19 @@ public final class SegmentsManager {
         case .none, .attachDiacritic:
             return MarkedText(text: [], selectionRange: .notFound)
         case .composing:
-            let text = self.liveDisplayedCandidate?.text ?? self.composingText.convertTarget
+            if let start = self.temporaryEnglishStart {
+                let text = self.convertTarget
+                return MarkedText(text: [
+                    .init(content: String(text.prefix(start)), focus: .none),
+                    .init(content: String(text.dropFirst(start)), focus: .unfocused)
+                ], selectionRange: NSRange(location: text.utf16.count, length: 0))
+            }
+            let text = self.liveDisplayedCandidate?.text ?? self.convertTarget
             return MarkedText(text: [.init(content: text, focus: .none)], selectionRange: .notFound)
         case .previewing:
+            if self.postConversion != nil {
+                return self.getCurrentMarkedText(inputState: .selecting)
+            }
             if let fullCandidate = self.rawCandidates?.mainResults.first,
                self.composingText.isWholeComposingText(composingCount: fullCandidate.composingCount) {
                 return MarkedText(text: [.init(content: fullCandidate.text, focus: .none)], selectionRange: .notFound)
@@ -1229,7 +1372,7 @@ public final class SegmentsManager {
                         .init(content: candidates[self.selectionIndex!].text, focus: .focused),
                         .init(content: afterComposingText.convertTarget, focus: .unfocused)
                     ],
-                    selectionRange: NSRange(location: candidates[self.selectionIndex!].text.count, length: 0)
+                    selectionRange: NSRange(location: candidates[self.selectionIndex!].text.utf16.count, length: 0)
                 )
             } else {
                 return MarkedText(text: [.init(content: self.composingText.convertTarget, focus: .none)], selectionRange: .notFound)

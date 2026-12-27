@@ -117,14 +117,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return (window, windowController)
     }
 
-    func openConfigWindow() {
+    func openConfigWindow(showInputSettings: Bool = false) {
         if let configWindow {
+            if showInputSettings {
+                NotificationCenter.default.post(name: ConfigWindow.showInputSettings, object: nil)
+            }
             // Show the window
             configWindow.level = .modalPanel
             configWindow.makeKeyAndOrderFront(nil)
         } else {
             // Create a new window
-            (self.configWindow, self.configWindowController) = Self.buildSwiftUIWindow(ConfigWindow(), title: "設定")
+            (self.configWindow, self.configWindowController) = Self.buildSwiftUIWindow(ConfigWindow(showInputSettings: showInputSettings), title: "設定")
         }
     }
 

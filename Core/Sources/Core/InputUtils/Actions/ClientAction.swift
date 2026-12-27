@@ -13,6 +13,10 @@ public enum ClientAction {
     case removeLastMarkedText
     /// 変換を取り消して、変換開始前の読みへ戻す
     case cancelConversion
+    case appendTemporaryEnglish(String)
+    case endTemporaryEnglish
+    case postConvert(UserAction.Function, showChoices: Bool)
+    case enterPreviousCandidateMode
 
     case commitMarkedText
     /// Shift+←→で選択範囲をエディットするコマンド

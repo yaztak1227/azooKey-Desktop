@@ -8,6 +8,20 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     var segmentsManager: SegmentsManager
     private(set) var inputState: InputState = .none
     private var inputLanguage: InputLanguage = .japanese
+    private var shiftTap = ShiftTapTracker()
+
+    private var atokEnglishEnabled: Bool {
+        guard Config.KeyOperationStyle().value == .atok, Config.ShiftTemporaryEnglishInput().value else { return false }
+        switch Config.InputStyle().value {
+        case .defaultKanaUS, .defaultKanaJIS: return false
+        case .default, .defaultAZIK, .custom: return true
+        }
+    }
+
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        guard self.atokEnglishEnabled else { return super.recognizedEvents(sender) }
+        return Int(NSEvent.EventTypeMask([.keyDown, .flagsChanged, .leftMouseDown]).rawValue)
+    }
     /// 入力先アプリに未確定文字列が残っているか。確定直後に空の setMarkedText を送らないために使う
     private var clientMarkedTextTracker = ClientMarkedTextTracker()
     var liveConversionEnabled: Bool {
@@ -185,6 +199,8 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         self.candidatesWindow.orderOut(nil)
         self.predictionWindow.orderOut(nil)
         self.replaceSuggestionWindow.orderOut(nil)
+        self.shiftTap = ShiftTapTracker()
+        self.segmentsManager.endTemporaryEnglish()
         super.deactivateServer(sender)
     }
 
@@ -275,9 +291,29 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         guard let event, let client = sender as? IMKTextInput else {
             return false
         }
+        if event.type == .flagsChanged {
+            if self.shiftTap.flagsChanged(keyCode: event.keyCode, modifiers: .init(from: event.modifierFlags)),
+               self.inputState == .composing, self.segmentsManager.isTypingEnglish {
+                self.segmentsManager.endTemporaryEnglish()
+                self.refreshMarkedText()
+            }
+            return false
+        }
+        // flagsChangedを購読するとIMK既定のクリック時確定が無効になる。
+        if event.type == .leftMouseDown {
+            if !self.segmentsManager.isEmpty {
+                self.commitComposition(client)
+            }
+            return false
+        }
         guard event.type == .keyDown else {
             return false
         }
+
+        self.shiftTap.keyDown()
+        let style = Config.KeyOperationStyle().value
+        let allowsEnglish = self.atokEnglishEnabled
+        if !allowsEnglish { self.segmentsManager.endTemporaryEnglish() }
 
         // カスタムプロンプトショートカットのチェック
         if let matchedPrompt = checkCustomPromptShortcut(event: event) {
@@ -308,7 +344,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             return true
         }
 
-        if Config.ShiftTemporaryEnglishInput().value,
+        if style == .standard, Config.ShiftTemporaryEnglishInput().value,
            let text = ShiftEnglishInputResolver.resolve(
             characters: event.characters,
             modifierFlags: eventModifiers,
@@ -322,7 +358,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             return true
         }
 
-        let userAction = UserAction.getUserAction(eventCore: event.keyEventCore, inputLanguage: inputLanguage)
+        let userAction = UserAction.getUserAction(eventCore: event.keyEventCore, inputLanguage: inputLanguage, keyOperationStyle: style)
 
         // 英数キー（keyCode 102）の処理
         if event.keyCode == 102 {
@@ -391,7 +427,11 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             liveConversionEnabled: Config.LiveConversion().value,
             enableDebugWindow: Config.DebugWindow().value,
             enableSuggestion: aiBackendEnabled,
-            keyOperationStyle: Config.KeyOperationStyle().value
+            keyOperationStyle: style,
+            atok: .init(shiftEnglishEnabled: allowsEnglish,
+                        typingEnglish: self.segmentsManager.isTypingEnglish,
+                        spaceInsertsBlank: Config.EnglishSpaceInsertsBlank().value,
+                        postConversion: self.segmentsManager.isPostConverting)
         )
         return handleClientAction(clientAction, clientActionCallback: clientActionCallback, client: client)
     }
@@ -424,6 +464,21 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             self.segmentsManager.requestSetCandidateWindowState(visible: true)
         case .hideCandidateWindow:
             self.segmentsManager.requestSetCandidateWindowState(visible: false)
+        case .appendTemporaryEnglish(let text):
+            if self.inputState == .previewing || self.inputState == .selecting {
+                let committed = self.segmentsManager.commitMarkedText(inputState: self.inputState)
+                self.insertTextToClient(committed, client: client)
+            }
+            self.segmentsManager.appendTemporaryEnglish(text)
+        case .endTemporaryEnglish:
+            self.segmentsManager.endTemporaryEnglish()
+        case .postConvert(let function, let showChoices):
+            self.inputState = self.segmentsManager.postConvert(
+                function, from: self.inputState, inputStyle: self.inputStyle, showChoices: showChoices
+            )
+        case .enterPreviousCandidateMode:
+            self.segmentsManager.enterCandidateSelection(from: self.inputState, inputStyle: self.inputStyle)
+            self.segmentsManager.requestSelectingPrevCandidate()
         case .enterFirstCandidatePreviewMode:
             self.segmentsManager.insertCompositionSeparator(inputStyle: self.inputStyle, skipUpdate: false)
             self.segmentsManager.requestSetCandidateWindowState(visible: false)
@@ -592,6 +647,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     }
 
     @MainActor func switchInputLanguage(_ language: InputLanguage, client: IMKTextInput) {
+        self.segmentsManager.endTemporaryEnglish()
         self.inputLanguage = language
         client.overrideKeyboard(withKeyboardNamed: Config.KeyboardLayout().value.layoutIdentifier)
         switch language {
@@ -635,7 +691,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     }
 
     func refreshPredictionWindow() {
-        guard self.inputState == .composing else {
+        guard self.inputState == .composing, !self.segmentsManager.isTypingEnglish else {
             self.hidePredictionWindow()
             return
         }

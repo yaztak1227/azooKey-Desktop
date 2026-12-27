@@ -62,7 +62,12 @@ extension Config {
         static let `default` = false
         public static let key: String = "dev.ensan.inputmethod.azooKeyMac.preference.optionDirectFullWidthInput"
     }
-    /// Shiftを押している間、英数の印字可能文字を直接入力する設定
+    public struct EnglishSpaceInsertsBlank: BoolConfigItem {
+        public init() {}
+        static let `default` = false
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.englishSpaceInsertsBlank"
+    }
+    /// 標準ではShift中の直接入力、ATOK風ではShift＋英字で一時英語入力を開始する。
     public struct ShiftTemporaryEnglishInput: BoolConfigItem {
         public init() {}
         static let `default` = false

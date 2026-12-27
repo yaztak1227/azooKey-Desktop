@@ -19,10 +19,15 @@ public enum InputState: Sendable, Hashable {
         liveConversionEnabled: Bool,
         enableDebugWindow: Bool,
         enableSuggestion: Bool,
-        keyOperationStyle: Config.KeyOperationStyle.Value = .standard
+        keyOperationStyle: Config.KeyOperationStyle.Value = .standard,
+        atok: ATOKInputContext = .init()
     ) -> (ClientAction, ClientActionCallback) {
         if event.modifierFlags.contains(.command) {
             return (.fallthrough, .fallthrough)
+        }
+        if keyOperationStyle == .atok, inputLanguage == .japanese,
+           let result = atok.action(for: event, userAction, state: self) {
+            return result
         }
         if event.modifierFlags.contains(.option) {
             switch userAction {
@@ -208,8 +213,6 @@ public enum InputState: Sendable, Hashable {
             case .backspace:
                 if event.modifierFlags.contains(.option) {
                     return (.consume, .fallthrough)
-                } else if keyOperationStyle == .atok {
-                    return (.cancelConversion, .transition(.composing))
                 } else {
                     return (.removeLastMarkedText, .transition(.composing))
                 }
@@ -272,8 +275,6 @@ public enum InputState: Sendable, Hashable {
             case .backspace:
                 if event.modifierFlags.contains(.option) {
                     return (.consume, .fallthrough)
-                } else if keyOperationStyle == .atok {
-                    return (.cancelConversion, .transition(.composing))
                 } else {
                     return (.removeLastMarkedText, .basedOnBackspace(ifIsEmpty: .none, ifIsNotEmpty: .composing))
                 }
