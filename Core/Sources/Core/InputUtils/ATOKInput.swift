@@ -20,13 +20,23 @@ public struct ATOKInputContext {
     public var typingEnglish: Bool
     public var spaceInsertsBlank: Bool
     public var postConversion: Bool
+    public var hasPredictions: Bool
+    public var selectingPrediction: Bool
 
     public init(shiftEnglishEnabled: Bool = false, typingEnglish: Bool = false,
-                spaceInsertsBlank: Bool = false, postConversion: Bool = false) {
+                spaceInsertsBlank: Bool = false, postConversion: Bool = false,
+                hasPredictions: Bool = false, selectingPrediction: Bool = false) {
         self.shiftEnglishEnabled = shiftEnglishEnabled
         self.typingEnglish = typingEnglish
         self.spaceInsertsBlank = spaceInsertsBlank
         self.postConversion = postConversion
+        self.hasPredictions = hasPredictions
+        self.selectingPrediction = selectingPrediction
+    }
+
+    private func actionIsUnknown(_ action: UserAction) -> Bool {
+        if case .unknown = action { return true }
+        return false
     }
 
     func action(for event: KeyEventCore, _ action: UserAction, state: InputState) -> (ClientAction, ClientActionCallback)? {
@@ -42,7 +52,70 @@ public struct ATOKInputContext {
                 return (.appendTemporaryEnglish(text), .transition(.composing))
             }
         }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if state == .none, flags == [.control, .shift], key == "e", case .unknown = action {
+            return (.editDictionary, .fallthrough)
+        }
         guard state != .none else { return nil }
+        if state == .composing && !english && hasPredictions {
+            if case .tab = action, flags.isSubset(of: [.shift]) {
+                return (.selectPrediction(last: flags.contains(.shift), commit: false), .transition(.selecting))
+            }
+            if event.keyCode == 125 && flags.isEmpty {
+                return (.selectPrediction(last: false, commit: false), .transition(.selecting))
+            }
+            if case .enter = action, flags == [.shift] {
+                return (.selectPrediction(last: false, commit: true), .transition(.none))
+            }
+            // Control＋Return は UserAction が未定義のときだけ処理する。
+            if flags == [.control], event.keyCode == 36 || event.keyCode == 76, actionIsUnknown(action) {
+                return (.selectPrediction(last: false, commit: true), .transition(.none))
+            }
+        }
+        if converting {
+            // 推測候補の選択中だけは ↓ も次候補へ進む。通常の変換中は部分確定。
+            if selectingPrediction {
+                if case .tab = action, flags.isSubset(of: [.shift]) {
+                    return (flags.contains(.shift) ? .selectPrevCandidate : .selectNextCandidate, .fallthrough)
+                }
+                if case .navigation(.down) = action, flags.isEmpty {
+                    return (.selectNextCandidate, .fallthrough)
+                }
+            }
+            if case .navigation(.down) = action, flags.isEmpty || (flags == [.control] && key == "n") {
+                return (.submitFirstClause, .basedOnSubmitCandidate(ifIsEmpty: .none, ifIsNotEmpty: .previewing))
+            }
+            if flags == [.control, .shift], event.keyCode == 0x74 || event.keyCode == 0x79 {
+                return (.scrollDictionaryComment(event.keyCode == 0x74 ? -1 : 1), .fallthrough)
+            }
+            if (key == "w" && (flags == [.control] || flags == [.control, .shift]) && actionIsUnknown(action))
+                || (event.keyCode == 0x77 && flags.isSubset(of: [.shift])) {
+                return (.showDictionaryComment(close: flags.contains(.shift)), .fallthrough)
+            }
+            if flags == [.control] || flags == [.option] {
+                if event.keyCode == 125 {
+                    return state == .selecting ? (.selectNextCandidate, .fallthrough) : (.enterCandidateSelectionMode, .transition(.selecting))
+                }
+                if event.keyCode == 126 {
+                    return state == .selecting ? (.selectPrevCandidate, .fallthrough) : (.enterPreviousCandidateMode, .transition(.selecting))
+                }
+            }
+        }
+        if case .enter = action, flags == [.option] {
+            return (.commitWithoutLearning, .transition(.none))
+        }
+        if state == .composing {
+            if case .editSegment(let delta) = action {
+                return (.moveReadingCursor(delta), .fallthrough)
+            }
+            if flags == [.control] || flags == [.option] {
+                if event.keyCode == 123 { return (.moveReadingCursor(.min), .fallthrough) }
+                if event.keyCode == 124 { return (.moveReadingCursor(.max), .fallthrough) }
+            }
+            if (event.keyCode == 0x75 && flags.isEmpty) || (key == "g" && flags == [.control] && actionIsUnknown(action)) {
+                return (.deleteForward, .basedOnBackspace(ifIsEmpty: .none, ifIsNotEmpty: .composing))
+            }
+        }
         if case .space = action {
             if english && (flags.isEmpty || flags == [.option]) {
                 return spaceInsertsBlank && flags.isEmpty

@@ -12,6 +12,7 @@ struct UserDictionaryEditorWindow: View {
 
     @ConfigState private var userDictionary = Config.UserDictionary()
 
+    @State private var showDetailsPreview = false
     @State private var importing = false
     @State private var editTargetID: UUID?
     @State private var undoItem: Config.UserDictionaryEntry?
@@ -83,9 +84,25 @@ struct UserDictionaryEditorWindow: View {
                 Form {
                     TextField("単語", text: itemBinding.word)
                     TextField("読み", text: itemBinding.reading)
-                    TextField("ヒント", text: itemBinding.nonNullHint)
+                    TextField("コメント", text: itemBinding.nonNullHint, axis: .vertical)
+                        .lineLimit(1...4)
+                    TextField("詳細（Markdown）", text: itemBinding.markdown, axis: .vertical)
+                        .lineLimit(2...6)
+                    Text(verbatim: "候補の横にコメント、サイドペインに詳細を表示します。見出し（## ）、太字（**語句**）、箇条書き（- ）が使えます。")
+                        .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Spacer()
+                        Button("詳細をプレビュー") { showDetailsPreview = true }
+                            .disabled(itemBinding.markdown.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .popover(isPresented: $showDetailsPreview) {
+                                ScrollView {
+                                    Text(AttributedString(DictionaryMarkdown.render(itemBinding.markdown.wrappedValue)))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(width: 372, height: 218)
+                                .padding()
+                            }
                         Button("完了", systemImage: "checkmark") {
                             self.editTargetID = nil
                             self.exportUserDictionary()
@@ -148,7 +165,10 @@ struct UserDictionaryEditorWindow: View {
                     }
                     TableColumn("単語", value: \.word)
                     TableColumn("読み", value: \.reading)
-                    TableColumn("ヒント", value: \.nonNullHint)
+                    TableColumn("コメント", value: \.nonNullHint)
+                    TableColumn("詳細") { item in
+                        if !item.markdown.isEmpty { Image(systemName: "doc.richtext").accessibilityLabel("詳細あり") }
+                    }.width(38)
                 }
                 .disabled(editTargetID != nil)
                 Spacer()

@@ -59,7 +59,8 @@ struct DictionaryImportSheet: View {
                     Toggle("先頭行は見出し", isOn: $mapping.header)
                     column("読み", $mapping.reading, first.fields.count)
                     column("単語", $mapping.word, first.fields.count)
-                    column("ヒント", $mapping.hint, first.fields.count, optional: true)
+                    column("コメント", $mapping.hint, first.fields.count, optional: true)
+                    column("詳細", $mapping.details, first.fields.count, optional: true)
                     Button("プレビュー") { preview(parsed) }
                 }
             }
@@ -82,7 +83,8 @@ struct DictionaryImportSheet: View {
                     TableColumn("行") { Text(String($0.id)) }.width(50)
                     TableColumn("読み", value: \.entry.reading)
                     TableColumn("単語", value: \.entry.word)
-                    TableColumn("ヒント") { Text($0.entry.hint ?? "") }
+                    TableColumn("コメント") { Text($0.entry.hint ?? "") }
+                    TableColumn("詳細") { Text($0.entry.details ?? "").lineLimit(1) }
                     TableColumn("判定") { Text($0.issue ?? "追加候補") }
                 }
             } else {

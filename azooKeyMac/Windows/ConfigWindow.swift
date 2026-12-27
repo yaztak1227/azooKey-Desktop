@@ -9,6 +9,7 @@ struct ConfigWindow: View {
         _selectedTab = State(initialValue: showInputSettings ? .customize : .basic)
     }
 
+    @ConfigState private var showDictionaryComments = Config.ShowDictionaryComments()
     @ConfigState private var englishSpaceInsertsBlank = Config.EnglishSpaceInsertsBlank()
     @ConfigState private var liveConversion = Config.LiveConversion()
     @ConfigState private var inputStyle = Config.InputStyle()
@@ -26,6 +27,7 @@ struct ConfigWindow: View {
     @ConfigState private var learning = Config.Learning()
     @ConfigState private var inferenceLimit = Config.ZenzaiInferenceLimit()
     @ConfigState private var debugWindow = Config.DebugWindow()
+    @ConfigState private var atokPrediction = Config.ATOKPrediction()
     @ConfigState private var debugPredictiveTyping = Config.DebugPredictiveTyping()
     @ConfigState private var debugTypoCorrection = Config.DebugTypoCorrection()
     @ConfigState private var userDictionary = Config.UserDictionary()
@@ -490,6 +492,9 @@ struct ConfigWindow: View {
 
             Section {
                 Toggle("ライブ変換を有効化", isOn: $liveConversion)
+                Toggle("変換候補に辞書のコメントと詳細を表示", isOn: $showDictionaryComments)
+                Text("候補の横にコメント、サイドペインにMarkdownの詳細を表示します。ATOK風では Control＋W で詳細を切り替えられます。")
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     TextField("変換プロフィール", text: $zenzaiProfile, prompt: Text("例：田中太郎/高校生"))
                     helpButton(
@@ -525,12 +530,26 @@ struct ConfigWindow: View {
                 }
             }
         }
+        Toggle("省入力候補を表示してTabで選択", isOn: $atokPrediction)
+        if atokPrediction.value {
+            Text("読みを2文字以上入力すると、候補があるときに表示します。Tabで選択、Returnで確定、Escで元の読みに戻ります。")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         DisclosureGroup("変換キーの使い方") {
+            LabeledContent("Tab ／ Shift＋Tab", value: "次の省入力候補 ／ 前の省入力候補")
+            LabeledContent("Shift＋Return", value: "先頭の省入力候補をすぐに確定")
             LabeledContent("F6 ／ F7 ／ F8", value: "ひらがな ／ カタカナ ／ 半角カナ")
             LabeledContent("F9 ／ F10", value: "全角英字 ／ 半角英字")
             LabeledContent("F10を繰り返す", value: "tomato → TOMATO → Tomato")
             LabeledContent("F7を繰り返す", value: "末尾からひらがなに戻す")
-            LabeledContent("← ／ →", value: "文節を短く ／ 長くする")
+            LabeledContent("← ／ →", value: "入力中はカーソル移動、変換中は文節の伸縮")
+            LabeledContent("Control＋← ／ →", value: "読みの先頭 ／ 末尾へ移動")
+            LabeledContent("↓ ／ Control＋N", value: "通常変換中は部分確定。省入力の一覧では↓で次候補")
+            LabeledContent("Control＋G", value: "カーソルの右の文字を削除")
+            LabeledContent("Option＋Return", value: "学習せずに確定")
+            LabeledContent("Control＋W ／ End", value: "辞書の詳細を開く・閉じる")
+            LabeledContent("Control＋Shift＋Page Up ／ Down", value: "詳細をスクロール")
+            LabeledContent("Control＋Shift＋E", value: "入力開始前にユーザ辞書を開く")
             LabeledContent("Space ／ Shift＋Space", value: "次の候補 ／ 前の候補")
             LabeledContent("Option＋Space ／ ＋Shift", value: "次のページ ／ 前のページ")
             LabeledContent("1〜9 ／ 0", value: "表示中の候補を選択（0は10番目）")
@@ -556,8 +575,9 @@ struct ConfigWindow: View {
                     punctuationStyle.value = .kutenAndToten
                     liveConversion.value = false
                     shiftTemporaryEnglishInput.value = true
+                    atokPrediction.value = true
                 }
-                .help("ローマ字入力、半角スペース、句読点「、。」、ライブ変換オフ、Shift＋英字で一時英語入力にします。")
+                .help("ローマ字入力、半角スペース、句読点「、。」、ライブ変換オフ、Shift＋英字で一時英語入力、Tabで省入力候補を選択できるようにします。")
                 if keyOperationStyle.value == .atok {
                     atokOptions
                 } else {
@@ -700,7 +720,9 @@ struct ConfigWindow: View {
 
             Section {
                 Toggle("デバッグウィンドウを有効化", isOn: $debugWindow)
-                Toggle("開発中の予測入力を有効化", isOn: $debugPredictiveTyping)
+                if keyOperationStyle.value != .atok {
+                    Toggle("開発中の予測入力を有効化", isOn: $debugPredictiveTyping)
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("開発中の入力訂正を有効化", isOn: $debugTypoCorrection)
                     Text("入力中に訂正候補を準備し、削除キーで表示します。初回は約58 MBをダウンロードします。")

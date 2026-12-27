@@ -67,17 +67,24 @@ extension Config {
 
 extension Config {
     public struct UserDictionaryEntry: Sendable, Codable, Identifiable {
-        public init(word: String, reading: String, hint: String? = nil) {
+        public init(word: String, reading: String, hint: String? = nil, details: String? = nil) {
             self.id = UUID()
             self.word = word
             self.reading = reading
             self.hint = hint
+            self.details = details
         }
 
         public var id: UUID
         public var word: String
         public var reading: String
         var hint: String?
+        public var details: String?
+
+        public var markdown: String {
+            get { details ?? "" }
+            set { details = newValue.isEmpty ? nil : newValue }
+        }
 
         public var nonNullHint: String {
             get {

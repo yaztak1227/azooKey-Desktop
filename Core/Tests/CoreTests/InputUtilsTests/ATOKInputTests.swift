@@ -154,3 +154,83 @@ func functionKeysNeverCommitATOKConversion(_ state: InputState) {
     manager.cancelConversion()
     #expect(manager.convertTarget == "とまとを")
 }
+
+@Test func atokReadingAndConversionHaveDifferentArrowActions() {
+    guard case (.moveReadingCursor(-1), _) = route(.composing, 123, nil),
+          case (.moveReadingCursor(.max), _) = route(.composing, 124, nil, [.control]),
+          case (.deleteForward, _) = route(.composing, 5, "g", [.control]),
+          case (.editSegment(-1), _) = route(.previewing, 123, nil),
+          case (.submitFirstClause, _) = route(.previewing, 125, nil),
+          case (.submitFirstClause, _) = route(.selecting, 125, nil),
+          case (.selectNextCandidate, _) = route(.selecting, 125, nil, [.control]),
+          case (.selectNextCandidate, _) = route(.selecting, 125, nil, style: .standard),
+          case (.submitFirstClause, _) = route(.selecting, 45, "n", [.control]),
+          case (.showDictionaryComment(false), _) = route(.selecting, 13, "w", [.control]),
+          case (.scrollDictionaryComment(1), _) = route(.selecting, 121, nil, [.control, .shift]),
+          case (.showDictionaryComment(true), _) = route(.previewing, 119, nil, [.shift]),
+          case (.commitWithoutLearning, _) = route(.selecting, 36, "\r", [.option]),
+          case (.fallthrough, _) = route(.none, 13, "w", [.control]) else {
+        Issue.record("ATOK key routing differs from the current input state")
+        return
+    }
+}
+
+@MainActor
+@Test func editMiddleAndCancelRestoresCursor() {
+    let manager = makeManager()
+    manager.insertAtCursorPosition("あいえお", inputStyle: .direct)
+    manager.moveReadingCursor(-2)
+    manager.insertAtCursorPosition("u", inputStyle: .mapped(id: .defaultRomanToKana))
+    #expect(manager.convertTarget == "あいうえお")
+    manager.insertCompositionSeparator(inputStyle: .mapped(id: .defaultRomanToKana))
+    manager.cancelConversion()
+    #expect(manager.getCurrentMarkedText(inputState: .composing).selectionRange.location == 3)
+    manager.deleteBackwardFromCursorPosition()
+    #expect(manager.convertTarget == "あいえお")
+    manager.deleteForward()
+    #expect(manager.convertTarget == "あいお")
+    manager.appendTemporaryEnglish("Apple")
+    #expect(manager.convertTarget == "あいAppleお")
+    let state = manager.postConvert(.ten, from: .composing, inputStyle: .direct)
+    #expect(manager.getCurrentMarkedText(inputState: state).map(\.content).joined() == "あいappleお")
+    manager.cancelConversion()
+    manager.moveReadingCursor(.min)
+    manager.deleteBackwardFromCursorPosition()
+    #expect(manager.convertTarget == "あいAppleお")
+    manager.moveReadingCursor(.max)
+    manager.deleteForward()
+    #expect(manager.convertTarget == "あいAppleお")
+}
+
+@Test func atokPredictionKeysAreScopedToTheVisibleList() {
+    let shown = ATOKInputContext(hasPredictions: true)
+    let selected = ATOKInputContext(selectingPrediction: true)
+    guard case (.fallthrough, _) = route(.none, 48, "\t", context: shown),
+          case (.selectPrediction(false, false), .transition(.selecting)) = route(.composing, 48, "\t", context: shown),
+          case (.selectPrediction(true, false), _) = route(.composing, 48, "\t", [.shift], context: shown),
+          case (.selectPrediction(false, false), _) = route(.composing, 125, nil, context: shown),
+          case (.selectPrediction(false, true), .transition(.none)) = route(.composing, 36, "\r", [.shift], context: shown),
+          case (.selectPrediction(false, true), _) = route(.composing, 36, "\r", [.control], context: shown),
+          case (.selectNextCandidate, _) = route(.selecting, 48, "\t", context: selected),
+          case (.selectPrevCandidate, _) = route(.selecting, 48, "\t", [.shift], context: selected),
+          case (.selectNextCandidate, _) = route(.selecting, 125, nil, context: selected),
+          case (.submitSelectedCandidate, _) = route(.selecting, 36, "\r", context: selected),
+          case (.cancelConversion, _) = route(.selecting, 51, nil, context: selected),
+          case (.cancelConversion, _) = route(.selecting, 53, nil, context: selected),
+          case (.acceptPredictionCandidate, _) = route(.composing, 48, "\t", context: shown, style: .standard) else {
+        Issue.record("省入力候補と通常変換でキーが競合しています")
+        return
+    }
+}
+
+@MainActor
+@Test func atokDownKeepsRemainingReading() throws {
+    let manager = makeManager()
+    manager.insertAtCursorPosition("きょうはいいてんきです", inputStyle: .direct)
+    manager.insertCompositionSeparator(inputStyle: .direct)
+    let first = try #require(manager.firstClauseToCommit(in: .previewing))
+    #expect(manager.previewCandidate?.text.hasPrefix(first.text) == true)
+    manager.prefixCandidateCommited(first, leftSideContext: "")
+    #expect(!manager.isEmpty)
+    #expect(manager.convertTarget.hasSuffix("です"))
+}

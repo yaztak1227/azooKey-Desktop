@@ -12,6 +12,48 @@ class CandidatesViewController: BaseCandidateViewController {
     weak var delegate: (any CandidatesViewControllerDelegate)?
     private var showedRows: ClosedRange = 0...9
     var showCandidateIndex = false
+    private var detailsHidden = false
+    private(set) var detailsPane: DictionaryDetailsPane?
+
+    var visibleDetails: String? {
+        guard !detailsHidden, candidates.indices.contains(currentSelectedRow) else { return nil }
+        return candidates[currentSelectedRow].displayContext.details
+    }
+
+    func toggleComment(close: Bool) {
+        guard candidates.indices.contains(currentSelectedRow),
+              candidates[currentSelectedRow].displayContext.details != nil else { return }
+        detailsHidden = close || !detailsHidden
+    }
+
+    override func maximumWindowWidth(on screen: NSScreen) -> CGFloat {
+        let width = screen.visibleFrame.width
+        // 長い候補でも、左右のどちらかに詳細を置ける幅を確保する。
+        return visibleDetails == nil ? width : max(width / 2, width - 460)
+    }
+
+    func refreshDetailsPane() {
+        guard let markdown = visibleDetails, let window = view.window, window.isVisible,
+              let screen = ScreenLookup.screen(containing: CGPoint(x: window.frame.midX, y: window.frame.midY),
+                                               fallbackWindow: window) else {
+            detailsPane?.dismiss()
+            return
+        }
+        if detailsPane == nil { detailsPane = DictionaryDetailsPane() }
+        detailsPane?.show(markdown: markdown, word: candidates[currentSelectedRow].candidate.text,
+                          beside: window, screen: screen.visibleFrame)
+    }
+
+    func scrollComment(pages: Int) {
+        detailsPane?.scroll(pages: pages)
+    }
+
+    private func annotation(_ item: CandidatePresentation) -> String? {
+        if let label = item.displayContext.annotationText { return label }
+        guard let text = item.displayContext.dictionaryComment else { return item.displayContext.details == nil ? nil : "詳細" }
+        let prefix = text.prefix(while: { !$0.isNewline }).prefix(12)
+        return String(prefix) + (prefix.count < text.count ? "…" : "")
+    }
 
     override func updateCandidatePresentations(_ candidates: [CandidatePresentation], selectionIndex: Int?, cursorLocation: CGPoint) {
         self.showedRows = selectionIndex == nil ? 0...9 : self.showedRows
@@ -37,7 +79,8 @@ class CandidatesViewController: BaseCandidateViewController {
 
     override internal func configureCellView(_ cell: CandidateTableCellView, forRow row: Int) {
         let candidate = self.candidates[row].candidate
-        let annotationText = self.candidates[row].displayContext.annotationText
+        let annotationText = self.annotation(self.candidates[row])
+        cell.toolTip = self.candidates[row].displayContext.dictionaryComment
         let isWithinShowedRows = self.showedRows.contains(row)
         let displayIndex = row - self.showedRows.lowerBound + 1 // showedRowsの下限からの相対的な位置
         let shortcut = displayIndex == 10 ? 0 : displayIndex
@@ -104,6 +147,8 @@ class CandidatesViewController: BaseCandidateViewController {
     }
 
     func hide() {
+        self.detailsHidden = false
+        self.detailsPane?.dismiss()
         self.currentSelectedRow = -1
         self.showedRows = 0...9
     }
@@ -113,12 +158,9 @@ class CandidatesViewController: BaseCandidateViewController {
     }
 
     override func getWindowWidth(maxContentWidth: CGFloat) -> CGFloat {
-        let hasAnnotation = self.candidates.contains { $0.displayContext.annotationText != nil }
-        if self.showCandidateIndex {
-            return maxContentWidth + 48 + (hasAnnotation ? 56 : 0)
-        } else {
-            return maxContentWidth + 20 + (hasAnnotation ? 56 : 0)
-        }
+        let notes = candidates.compactMap { annotation($0) }
+        let extra = notes.isEmpty ? 0 : getMaxTextWidth(candidates: notes, font: .systemFont(ofSize: 12)) + 16
+        return maxContentWidth + (showCandidateIndex ? 48 : 24) + extra
     }
 }
 

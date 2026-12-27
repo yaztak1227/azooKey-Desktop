@@ -13,6 +13,13 @@ public enum ClientAction {
     case removeLastMarkedText
     /// 変換を取り消して、変換開始前の読みへ戻す
     case cancelConversion
+    case showDictionaryComment(close: Bool)
+    case scrollDictionaryComment(Int)
+    case editDictionary
+    case moveReadingCursor(Int)
+    case deleteForward
+    case commitWithoutLearning
+    case submitFirstClause
     case appendTemporaryEnglish(String)
     case endTemporaryEnglish
     case postConvert(UserAction.Function, showChoices: Bool)
@@ -56,6 +63,7 @@ public enum ClientAction {
 
     // PredictiveSuggestion
     case acceptPredictionCandidate
+    case selectPrediction(last: Bool, commit: Bool)
 
     // ReplaceSuggestion
     case requestReplaceSuggestion

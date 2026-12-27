@@ -86,7 +86,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private(set) var dictionaryComments = DictionaryComments()
+    private var commentLoad: Task<Void, Never>?
+
     func reloadUserDictionary(memoryDirectoryURL: URL) {
+        self.commentLoad?.cancel()
+        self.commentLoad = Task { @MainActor in
+            do {
+                let comments = try await Task.detached(priority: .utility) {
+                    try CompiledUserDictionaryStore.comments(memoryDirectoryURL: memoryDirectoryURL)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.dictionaryComments = comments
+            } catch {
+                NSLog("Failed to load dictionary comments: %@", error.localizedDescription)
+            }
+        }
         self.kanaKanjiConverter.updateUserDictionaryURL(
             CompiledUserDictionaryStore.directoryURL(memoryDirectoryURL: memoryDirectoryURL),
             forceReload: true

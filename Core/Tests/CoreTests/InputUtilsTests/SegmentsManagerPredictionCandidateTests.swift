@@ -88,3 +88,54 @@ private func makePredictionSegmentsManager() -> SegmentsManager {
 
     #expect(manager.convertTarget == "こんばんは")
 }
+
+@MainActor
+@Test func atokPredictionSelectionAndCancellation() throws {
+    var context = SegmentsManager.Context(useZenzai: false)
+    context.atokPredictionEnabled = true
+    let manager = SegmentsManager(kanaKanjiConverter: .withDefaultDictionary(),
+                                  applicationDirectoryURL: FileManager.default.temporaryDirectory,
+                                  containerURL: nil, context: context)
+    manager.insertAtCursorPosition("touki", inputStyle: .mapped(id: .defaultRomanToKana))
+    let texts = manager.requestPredictionCandidates().map(\.displayText)
+    try #require(texts.count >= 2)
+    #expect(texts.count <= 3)
+    #expect(Set(texts).count == texts.count)
+    try #require(manager.selectPrediction(last: false))
+    #expect(manager.getCurrentMarkedText(inputState: .selecting).map(\.content).joined() == texts.first)
+    manager.requestSelectingPrevCandidate()
+    #expect(manager.selectedCandidate?.text == texts.last)
+    manager.requestSelectingNextCandidate()
+    #expect(manager.selectedCandidate?.text == texts.first)
+    manager.cancelConversion()
+    #expect(!manager.isSelectingPrediction)
+    #expect(manager.convertTarget == "とうき")
+    manager.insertAtCursorPosition("yo", inputStyle: .mapped(id: .defaultRomanToKana))
+    #expect(manager.convertTarget == "とうきよ")
+    manager.stopComposition()
+    manager.insertAtCursorPosition("にほん", inputStyle: .direct)
+    let last = try #require(manager.requestPredictionCandidates().last)
+    try #require(manager.selectPrediction(last: true))
+    let selected = try #require(manager.selectedCandidate)
+    #expect(selected.text == last.displayText)
+    manager.prefixCandidateCommited(selected, leftSideContext: "")
+    #expect(manager.isEmpty)
+    #expect(!manager.isSelectingPrediction)
+    #expect(!manager.hasATOKPredictions)
+    #expect(!manager.selectPrediction(last: false))
+}
+
+@MainActor
+@Test func atokPredictionDoesNotReplaceTextAtCursorOrInEnglish() {
+    var context = SegmentsManager.Context(useZenzai: false)
+    context.atokPredictionEnabled = true
+    let manager = SegmentsManager(kanaKanjiConverter: .withDefaultDictionary(),
+                                  applicationDirectoryURL: FileManager.default.temporaryDirectory,
+                                  containerURL: nil, context: context)
+    manager.insertAtCursorPosition("ありが", inputStyle: .direct)
+    manager.moveReadingCursor(-1)
+    #expect(!manager.selectPrediction(last: false))
+    manager.appendTemporaryEnglish("A")
+    #expect(!manager.selectPrediction(last: false))
+    #expect(manager.convertTarget == "ありAが")
+}

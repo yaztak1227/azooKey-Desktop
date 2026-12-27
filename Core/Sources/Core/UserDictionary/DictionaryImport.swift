@@ -10,11 +10,31 @@ public struct ImportedWord: Codable, Sendable, Equatable {
     public var reading: String
     public var word: String
     public var hint: String?
+    public var details: String?
 
-    public init(reading: String, word: String, hint: String? = nil) {
+    public init(reading: String, word: String, hint: String? = nil, details: String? = nil) {
         self.reading = reading
         self.word = word
         self.hint = hint
+        self.details = details
+    }
+
+    // 連携側で details がオブジェクトの場合も Markdown 本文だけを取り出して保存する。
+    private struct MarkdownFields: Decodable {
+        var markdown: String?
+        var md: String?
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        reading = try values.decode(String.self, forKey: .reading)
+        word = try values.decode(String.self, forKey: .word)
+        hint = try values.decodeIfPresent(String.self, forKey: .hint)
+        if let fields = try? values.decode(MarkdownFields.self, forKey: .details) {
+            details = fields.markdown ?? fields.md
+        } else {
+            details = try values.decodeIfPresent(String.self, forKey: .details)
+        }
     }
 
     var key: Key { Key(reading: reading.trimmingCharacters(in: .whitespaces).toKatakana(), word: word) }
@@ -119,6 +139,7 @@ public struct DictionaryFile: Sendable {
         public var reading = 0
         public var word = 1
         public var hint = -1
+        public var details = -1
 
         public init() {}
         public init(first: [String]) {
@@ -131,16 +152,17 @@ public struct DictionaryFile: Sendable {
                 header = true
                 reading = r
                 word = w
-                hint = unique(["ヒント", "hint"]) ?? -1
+                details = unique(["詳細", "詳細（markdown）", "details", "md", "markdown"]) ?? -1
+                hint = unique(["コメント", "単語コメント", "注釈", "備考", "comment", "ヒント", "hint"]) ?? -1
             }
         }
     }
 
     public func rows(_ mapping: Mapping) throws -> [ImportRow] {
         let width = records[0].fields.count
-        let indices = [mapping.reading, mapping.word] + (mapping.hint == -1 ? [] : [mapping.hint])
+        let indices = [mapping.reading, mapping.word] + [mapping.hint, mapping.details].filter { $0 != -1 }
         guard indices.allSatisfy((0..<width).contains), Set(indices).count == indices.count else {
-            throw DictionaryImportError("読み・単語・ヒントには異なる列を指定してください。")
+            throw DictionaryImportError("読み・単語・コメント・詳細には異なる列を指定してください。")
         }
         guard records.count - (mapping.header ? 1 : 0) <= 10_000 else {
             throw DictionaryImportError("1万件以内に分割してください。")
@@ -151,7 +173,8 @@ public struct DictionaryFile: Sendable {
                 return ImportRow(id: record.line, entry: .init(reading: "", word: ""), issue: "列数が異なります")
             }
             let hint = mapping.hint == -1 ? nil : fields[mapping.hint]
-            return ImportRow(id: record.line, entry: .init(reading: fields[mapping.reading], word: fields[mapping.word], hint: hint))
+            let details = mapping.details == -1 ? nil : fields[mapping.details]
+            return ImportRow(id: record.line, entry: .init(reading: fields[mapping.reading], word: fields[mapping.word], hint: hint, details: details))
         }
     }
 }
@@ -184,11 +207,14 @@ public struct ImportedDictionary: Codable, Sendable {
             guard row.issue == nil else { return row }
             row.entry.reading = row.entry.reading.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
             if row.entry.hint == "" { row.entry.hint = nil }
+            if row.entry.details == "" { row.entry.details = nil }
             let item = row.entry
             if item.reading.isEmpty || item.word.trimmingCharacters(in: .whitespaces).isEmpty {
                 row.issue = "読み・単語が必要です"
             } else if item.reading.utf8.count > 384 || item.word.utf8.count > 1024 || (item.hint?.utf8.count ?? 0) > 4096 {
                 row.issue = "文字数が多すぎます"
+            } else if let details = item.details, details.utf8.count > 32768 || details.contains("\0") {
+                row.issue = "詳細は32 KiB以内で、NUL文字を除いてください"
             } else if [item.reading, item.word, item.hint ?? ""].contains(where: {
                 $0.rangeOfCharacter(from: .controlCharacters.union(.newlines)) != nil
             }) {

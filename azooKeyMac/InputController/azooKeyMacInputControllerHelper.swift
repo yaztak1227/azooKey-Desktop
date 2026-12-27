@@ -14,6 +14,7 @@ extension azooKeyMacInputController {
         self.transformSelectedTextMenuItem.target = self
         self.appMenu.addItem(self.transformSelectedTextMenuItem)
         self.appMenu.addItem(NSMenuItem.separator())
+        self.appMenu.addItem(NSMenuItem(title: "ユーザ辞書を編集…", action: #selector(self.openDictionaryEditor(_:)), keyEquivalent: ""))
         self.appMenu.addItem(NSMenuItem(title: "ATOK風の入力設定と操作ガイド…", action: #selector(self.openInputSettings(_:)), keyEquivalent: ""))
         self.appMenu.addItem(NSMenuItem(title: "設定…", action: #selector(self.openConfigWindow(_:)), keyEquivalent: ""))
         self.appMenu.addItem(NSMenuItem(title: "View on GitHub…", action: #selector(self.openGitHubRepository(_:)), keyEquivalent: ""))
@@ -99,6 +100,10 @@ extension azooKeyMacInputController {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+
+    @objc func openDictionaryEditor(_ sender: Any) {
+        (NSApplication.shared.delegate as? AppDelegate)?.openUserDictionaryEditorWindow()
     }
 
     @objc func openInputSettings(_ sender: Any) {

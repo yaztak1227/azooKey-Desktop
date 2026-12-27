@@ -182,6 +182,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         // refreshCandidateWindow / refreshPredictionWindow は composing/selecting 状態で
         // client.attributes(...) を呼ぶ経路があるため、activate 中は使わずウィンドウを
         // 明示的に閉じる。
+        self.candidatesViewController.hide()
         self.candidatesWindow.setIsVisible(false)
         self.candidatesWindow.orderOut(nil)
         self.hidePredictionWindow()
@@ -196,6 +197,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             self.inputState = .composing
             self.segmentsManager.resetSuggestionSelection()
         }
+        self.candidatesViewController.hide()
         self.candidatesWindow.orderOut(nil)
         self.predictionWindow.orderOut(nil)
         self.replaceSuggestionWindow.orderOut(nil)
@@ -431,7 +433,9 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             atok: .init(shiftEnglishEnabled: allowsEnglish,
                         typingEnglish: self.segmentsManager.isTypingEnglish,
                         spaceInsertsBlank: Config.EnglishSpaceInsertsBlank().value,
-                        postConversion: self.segmentsManager.isPostConverting)
+                        postConversion: self.segmentsManager.isPostConverting,
+                        hasPredictions: self.segmentsManager.hasATOKPredictions,
+                        selectingPrediction: self.segmentsManager.isSelectingPrediction)
         )
         return handleClientAction(clientAction, clientActionCallback: clientActionCallback, client: client)
     }
@@ -464,6 +468,25 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             self.segmentsManager.requestSetCandidateWindowState(visible: true)
         case .hideCandidateWindow:
             self.segmentsManager.requestSetCandidateWindowState(visible: false)
+        case .scrollDictionaryComment(let pages):
+            self.candidatesViewController.scrollComment(pages: pages)
+            return true
+        case .showDictionaryComment(let close):
+            self.candidatesViewController.toggleComment(close: close)
+        case .editDictionary:
+            self.openDictionaryEditor(self)
+            return true
+        case .moveReadingCursor(let count):
+            self.segmentsManager.moveReadingCursor(count)
+        case .deleteForward:
+            self.segmentsManager.deleteForward()
+        case .submitFirstClause:
+            guard let candidate = self.segmentsManager.firstClauseToCommit(in: self.inputState) else { return true }
+            self.submitCandidate(candidate)
+            self.segmentsManager.requestResettingSelection()
+        case .commitWithoutLearning:
+            let text = self.segmentsManager.commitMarkedText(inputState: self.inputState, learn: false)
+            self.insertTextToClient(text, client: client)
         case .appendTemporaryEnglish(let text):
             if self.inputState == .previewing || self.inputState == .selecting {
                 let committed = self.segmentsManager.commitMarkedText(inputState: self.inputState)
@@ -568,6 +591,9 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             self.insertTextToClient(text, client: client)
             self.switchInputLanguage(language, client: client)
         // PredictiveSuggestion
+        case .selectPrediction(let last, let commit):
+            guard self.segmentsManager.selectPrediction(last: last) else { return true }
+            if commit { self.submitSelectedCandidate() }
         case .acceptPredictionCandidate:
             self.acceptPredictionCandidate()
         // ReplaceSuggestion
@@ -660,34 +686,38 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     }
 
     func refreshCandidateWindow() {
-        switch self.segmentsManager.getCurrentCandidateWindow(inputState: self.inputState) {
-        case .selecting(let candidates, let selectionIndex):
-            var rect: NSRect = .zero
-            self.client().attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-            self.candidatesViewController.showCandidateIndex = true
-            let candidatePresentations = self.segmentsManager.makeCandidatePresentations(candidates)
-            self.candidatesViewController.updateCandidatePresentations(
-                candidatePresentations,
-                selectionIndex: selectionIndex,
-                cursorLocation: rect.origin
-            )
-            self.candidatesWindow.orderFront(nil)
-        case .composing(let candidates, let selectionIndex):
-            var rect: NSRect = .zero
-            self.client().attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-            self.candidatesViewController.showCandidateIndex = false
-            let candidatePresentations = self.segmentsManager.makeCandidatePresentations(candidates)
-            self.candidatesViewController.updateCandidatePresentations(
-                candidatePresentations,
-                selectionIndex: selectionIndex,
-                cursorLocation: rect.origin
-            )
-            self.candidatesWindow.orderFront(nil)
-        case .hidden:
-            self.candidatesWindow.setIsVisible(false)
+        // 省入力候補の表示中は、同じ位置に通常候補と詳細を重ねない。
+        if self.inputState == .composing && self.segmentsManager.hasATOKPredictions {
             self.candidatesWindow.orderOut(nil)
             self.candidatesViewController.hide()
+            return
         }
+        let comments = Config.ShowDictionaryComments().value
+            ? (NSApp.delegate as? AppDelegate)?.dictionaryComments ?? DictionaryComments()
+            : DictionaryComments()
+        let presentations: [CandidatePresentation]
+        let index: Int?
+        switch self.segmentsManager.getCurrentCandidateWindow(inputState: self.inputState) {
+        case .selecting(let candidates, let selection), .composing(let candidates, let selection):
+            presentations = self.segmentsManager.makeCandidatePresentations(candidates, comments: comments)
+            index = selection
+        case .hidden:
+            guard self.inputState == .previewing,
+                  let preview = self.segmentsManager.previewCandidate,
+                  let info = comments.context(for: preview) else {
+                self.candidatesWindow.orderOut(nil)
+                self.candidatesViewController.hide()
+                return
+            }
+            presentations = [.init(candidate: preview, displayContext: info)]
+            index = 0
+        }
+        var rect: NSRect = .zero
+        self.client().attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        self.candidatesViewController.showCandidateIndex = self.inputState == .selecting
+        self.candidatesViewController.updateCandidatePresentations(presentations, selectionIndex: index, cursorLocation: rect.origin)
+        self.candidatesWindow.orderFront(nil)
+        self.candidatesViewController.refreshDetailsPane()
     }
 
     func refreshPredictionWindow() {
@@ -700,7 +730,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         if predictions.isEmpty {
             let now = Date().timeIntervalSince1970
             let elapsed = now - self.lastPredictionUpdateTime
-            if elapsed < 1.0, !self.lastPredictionCandidates.isEmpty {
+            if Config.KeyOperationStyle().value != .atok, elapsed < 1.0, !self.lastPredictionCandidates.isEmpty {
                 self.showCachedPredictionWindow()
                 self.schedulePredictionHide(after: max(0, 1.0 - elapsed))
                 return

@@ -33,7 +33,12 @@ public enum CompiledUserDictionaryStore {
         }
         let manual = try read(Config.UserDictionary()).items
         let system = try read(Config.SystemUserDictionary()).items
-        return (manual + system).map { ImportedWord(reading: $0.reading, word: $0.word) }
+        return (manual + system).map { ImportedWord(reading: $0.reading, word: $0.word, hint: $0.nonNullHint, details: $0.details) }
+    }
+
+    public static func comments(memoryDirectoryURL: URL) throws -> DictionaryComments {
+        let stored = try imported(memoryDirectoryURL: memoryDirectoryURL)
+        return DictionaryComments(try existingWords() + stored.files + stored.kotonoha)
     }
 
     private static func supported() throws -> Set<Character> {

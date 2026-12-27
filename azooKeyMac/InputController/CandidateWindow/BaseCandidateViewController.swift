@@ -228,6 +228,8 @@ class BaseCandidateViewController: NSViewController {
         maxContentWidth
     }
 
+    func maximumWindowWidth(on screen: NSScreen) -> CGFloat { screen.visibleFrame.width }
+
     func resizeWindowToFitContent(cursorLocation: CGPoint) {
         guard let window = self.view.window else {
             return
@@ -248,7 +250,7 @@ class BaseCandidateViewController: NSViewController {
         let tableViewHeight = CGFloat(self.numberOfVisibleRows) * rowHeight
 
         let maxWidth = self.getMaxTextWidth(candidates: self.candidates.lazy.map { $0.candidate.text })
-        let windowWidth = self.getWindowWidth(maxContentWidth: maxWidth)
+        let windowWidth = min(maximumWindowWidth(on: screen), self.getWindowWidth(maxContentWidth: maxWidth))
         let newWindowFrame = WindowPositioning.frameNearCursor(
             currentFrame: .init(window.frame),
             screenRect: .init(screen.visibleFrame),

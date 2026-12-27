@@ -430,14 +430,15 @@ private func makeControlEvent(
             Issue.record("Expected standard arrow navigation, got \(standard)")
             return
         }
-        for state in [InputState.composing, .previewing, .selecting] {
+        for state in [InputState.previewing, .selecting] {
             let (action, _) = state.event(
                 eventCore: event,
                 userAction: atok,
                 inputLanguage: .japanese,
                 liveConversionEnabled: false,
                 enableDebugWindow: false,
-                enableSuggestion: false
+                enableSuggestion: false,
+                keyOperationStyle: .atok
             )
             guard case .editSegment(count) = action else {
                 Issue.record("Expected ATOK arrow in \(state) to edit segment, got \(action)")

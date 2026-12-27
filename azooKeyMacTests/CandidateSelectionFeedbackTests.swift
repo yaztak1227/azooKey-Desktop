@@ -1,3 +1,4 @@
+import AppKit
 import Core
 import KanaKanjiConverterModuleWithDefaultDictionary
 import XCTest
@@ -14,6 +15,177 @@ final class CandidateSelectionFeedbackTests: XCTestCase {
         func candidateSelectionChanged(_ row: Int) {
             selectedRows.append(row)
         }
+    }
+
+    func testDetailMarkdownIsStyledWithoutActiveLinks() throws {
+        let rich = DictionaryMarkdown.render("""
+        # 見出し
+        - **重要** と *強調*
+        > 引用
+        ~~~
+        **そのまま**
+        ~~~
+        [参照](https://example.com)
+        """)
+        XCTAssertEqual(rich.string, "見出し\n•  重要 と 強調\n│ 引用\n**そのまま**\n参照")
+        func font(_ word: String) throws -> NSFont {
+            let location = (rich.string as NSString).range(of: word).location
+            guard location != NSNotFound else { throw CocoaError(.formatting) }
+            return try XCTUnwrap(rich.attribute(.font, at: location, effectiveRange: nil) as? NSFont)
+        }
+        XCTAssertGreaterThan(try font("見出し").pointSize, try font(" と ").pointSize)
+        XCTAssertNotEqual(try font("重要"), try font(" と "))
+        XCTAssertTrue(try font("そのまま").isFixedPitch)
+        XCTAssertNil(rich.attribute(.link, at: rich.length - 1, effectiveRange: nil))
+    }
+
+    func testImportedMarkdownBesideRealConversionCandidates() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let manager = SegmentsManager(kanaKanjiConverter: .withDefaultDictionary(), applicationDirectoryURL: url,
+                                      containerURL: nil, context: .init(useZenzai: false))
+        let markdown = """
+        ## コーシー
+        **フランスの数学者**　1789–1857
+
+        - 解析学の基礎を築いた
+        - 複素関数論の研究で知られる
+
+        > 関連語　コーシー列、積分定理
+        """
+        let word = ImportedWord(reading: "こーしー", word: "Cauchy", hint: "数学者", details: markdown)
+        _ = try CompiledUserDictionaryStore.update(memoryDirectoryURL: url, change: .replaceKotonoha([word]))
+        let comments = try CompiledUserDictionaryStore.comments(memoryDirectoryURL: url)
+        manager.reloadUserDictionary()
+        manager.insertAtCursorPosition(word.reading, inputStyle: .direct)
+        manager.enterCandidateSelection(from: .composing, inputStyle: .direct)
+        guard case .selecting(let candidates, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+            return XCTFail("変換候補がありません")
+        }
+        let row = try XCTUnwrap(candidates.firstIndex { $0.text == word.word })
+        manager.requestSelectingRow(row)
+        let controller = CandidatesViewController()
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.borderless]
+        defer { controller.hide(); window.orderOut(nil) }
+        let screen = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        controller.showCandidateIndex = true
+        controller.updateCandidatePresentations(manager.makeCandidatePresentations(candidates, comments: comments),
+                                                selectionIndex: row,
+                                                cursorLocation: CGPoint(x: screen.minX + 90, y: screen.midY))
+        window.orderFront(nil)
+        controller.refreshDetailsPane()
+        let pane = try XCTUnwrap(controller.detailsPane)
+        XCTAssertTrue(pane.isVisible)
+        let field = try XCTUnwrap(pane.scrollView.documentView as? NSTextField)
+        XCTAssertEqual(field.stringValue, DictionaryMarkdown.render(markdown).string)
+        XCTAssertEqual(controller.candidates[row].displayContext.dictionaryComment, word.hint)
+        XCTAssertEqual(manager.commitMarkedText(inputState: .selecting, learn: false), word.word)
+    }
+
+    func testSidePanePlacementOnNarrowAndSecondaryScreens() {
+        let screen = CGRect(x: -900, y: 20, width: 900, height: 600)
+        for x in [-900, -570, -200] {
+            let anchor = CGRect(x: x, y: 30, width: 200, height: 64)
+            let panel = DictionaryDetailsPane.placement(beside: anchor, screen: screen, height: 320)
+            XCTAssertTrue(screen.contains(panel))
+            XCTAssertFalse(panel.intersects(anchor))
+            XCTAssertEqual(panel.minY, screen.minY)
+            if x == -200 {
+                XCTAssertLessThan(panel.maxX, anchor.minX)
+            } else {
+                XCTAssertGreaterThan(panel.minX, anchor.maxX)
+            }
+        }
+    }
+
+    func testDetailsOnlyScrollAndReset() throws {
+        let controller = CandidatesViewController()
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.borderless]
+        defer { controller.hide(); window.orderOut(nil) }
+        let screen = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        let candidate = Candidate(text: "青空", value: 0, composingCount: .surfaceCount(1), lastMid: 0, data: [])
+        let items = ["## 空の色\n- **読み**　あおぞら\n" + String(repeating: "- 明細\n", count: 40), "## 次の候補", nil].map {
+            CandidatePresentation(candidate: candidate, displayContext: .init(details: $0))
+        }
+        func select(_ index: Int, at x: CGFloat) {
+            controller.updateCandidatePresentations(items, selectionIndex: index,
+                                                    cursorLocation: CGPoint(x: x, y: screen.midY))
+            window.orderFront(nil)
+            controller.refreshDetailsPane()
+        }
+        select(0, at: screen.minX + 20)
+        let pane = try XCTUnwrap(controller.detailsPane)
+        let cell = CandidateTableCellView(frame: .zero)
+        controller.configureCellView(cell, forRow: 0)
+        XCTAssertEqual(cell.candidateAnnotationTextField.stringValue, "詳細")
+        XCTAssertTrue(pane.isVisible)
+        XCTAssertFalse(pane.canBecomeKey)
+        XCTAssertTrue(pane.parent === window)
+        XCTAssertGreaterThan(pane.frame.minX, window.frame.maxX)
+        XCTAssertEqual(pane.frame.maxY, window.frame.maxY)
+        let listSize = window.frame.size
+        XCTAssertEqual(listSize.height, 3 * controller.tableView.rowHeight)
+        let scroll = pane.scrollView
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+        controller.scrollComment(pages: 1)
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
+        controller.scrollComment(pages: -1)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+        controller.scrollComment(pages: 1)
+        select(1, at: screen.maxX - 10)
+        XCTAssertLessThan(pane.frame.maxX, window.frame.minX)
+        XCTAssertTrue(screen.contains(pane.frame))
+        XCTAssertEqual((scroll.documentView as? NSTextField)?.stringValue, "次の候補")
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+        controller.toggleComment(close: true)
+        controller.refreshDetailsPane()
+        XCTAssertFalse(pane.isVisible)
+        controller.toggleComment(close: false)
+        controller.refreshDetailsPane()
+        XCTAssertTrue(pane.isVisible)
+        select(2, at: screen.maxX - 10)
+        XCTAssertFalse(pane.isVisible)
+        XCTAssertNil(pane.parent)
+        XCTAssertEqual(window.frame.size, listSize)
+        select(0, at: screen.minX + 20)
+        controller.hide()
+        XCTAssertFalse(pane.isVisible)
+    }
+
+    func testCommentFollowsSelectionAndClearsReusedCells() {
+        let controller = CandidatesViewController()
+        _ = controller.view
+        let long = String(repeating: "辞書の詳しい説明です。", count: 12)
+        let items = [long, "短い注釈", nil].map { comment in
+            CandidatePresentation(candidate: Candidate(text: "候補", value: 0, composingCount: .surfaceCount(1),
+                                                       lastMid: 0, data: []), displayContext: .init(dictionaryComment: comment, details: comment == long ? "## 紹介\n" + long : nil))
+        }
+        let cell = CandidateTableCellView(frame: .zero)
+        func select(_ row: Int) {
+            controller.updateCandidatePresentations(items, selectionIndex: row, cursorLocation: .zero)
+            controller.configureCellView(cell, forRow: row)
+        }
+        select(0)
+        XCTAssertEqual(controller.visibleDetails, "## 紹介\n" + long)
+        XCTAssertTrue(cell.candidateAnnotationTextField.stringValue.hasSuffix("…"))
+        XCTAssertEqual(cell.toolTip, long)
+        controller.toggleComment(close: true)
+        XCTAssertNil(controller.visibleDetails)
+        controller.toggleComment(close: false)
+        XCTAssertNotNil(controller.visibleDetails)
+        select(1)
+        XCTAssertNil(controller.visibleDetails)
+        XCTAssertEqual(cell.candidateAnnotationTextField.stringValue, "短い注釈")
+        controller.toggleComment(close: false)
+        XCTAssertNil(controller.visibleDetails)
+        select(2)
+        XCTAssertNil(cell.toolTip)
+        XCTAssertTrue(cell.candidateAnnotationTextField.isHidden)
+        controller.hide()
+        select(0)
+        XCTAssertEqual(controller.visibleDetails, "## 紹介\n" + long)
     }
 
     func testPageNavigationMovesTenCandidatesAndUpdatesNumberShortcuts() {
