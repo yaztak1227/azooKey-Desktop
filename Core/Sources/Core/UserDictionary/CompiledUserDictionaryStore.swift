@@ -136,6 +136,9 @@ public enum CompiledUserDictionaryStore {
     }
 
     static func defaultCharIDFileURL() -> URL? {
+        if let directory = StandardDictionary.directory {
+            return directory.appendingPathComponent("louds/charID.chid")
+        }
         _ = DicdataStore.withDefaultDictionary(preloadDictionary: false)
         let fileManager = FileManager.default
         var resourceURLs = (Bundle.allBundles + Bundle.allFrameworks).compactMap(\.resourceURL)

@@ -984,6 +984,13 @@ public final class SegmentsManager {
                 result.firstClauseResults.append(hint)
             }
         }
+        if self.conversionStartComposingText != nil || requestRichCandidates {
+            result.mainResults = JapaneseNameCandidates.appending(
+                to: result.mainResults,
+                reading: target.convertTarget,
+                composingCount: limited ? .surfaceCount(target.convertTarget.count) : .inputCount(target.input.count)
+            )
+        }
         self.rawCandidates = result
         if predict {
             self.atokPredictions = Self.predictions(for: self.convertTarget, from: result.predictionResults)
@@ -2083,7 +2090,7 @@ extension SegmentsManager {
 
     // 学習済みの語句が一つに結合されても、元の辞書から区切りと同音異義語を取り出す。
     // 本文の変換セッションや学習設定は変更しない。
-    @MainActor private static let clauseConverter = KanaKanjiConverter.withDefaultDictionary()
+    @MainActor private static let clauseConverter = StandardDictionary.converter()
 
     @MainActor
     private func dictionaryClauses(_ reading: String) -> [Candidate] {
@@ -2156,6 +2163,9 @@ extension SegmentsManager {
                                      following: session.suffix + (getCleanRightSideContext(maxCount: 18) ?? ""))
             session.alternatives = [choice] + learned.filter { $0.text != choice.text }
         }
+        session.alternatives = JapaneseNameCandidates.appending(
+            to: session.alternatives, reading: part.reading, composingCount: .surfaceCount(part.reading.count)
+        )
         clauses = session
         postConversion = nil
         requestResettingSelection()

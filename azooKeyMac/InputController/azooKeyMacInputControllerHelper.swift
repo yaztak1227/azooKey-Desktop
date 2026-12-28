@@ -17,6 +17,7 @@ extension azooKeyMacInputController {
         self.appMenu.addItem(NSMenuItem(title: "ユーザ辞書を編集…", action: #selector(self.openDictionaryEditor(_:)), keyEquivalent: ""))
         self.appMenu.addItem(NSMenuItem(title: "ATOK風の入力設定と操作ガイド…", action: #selector(self.openInputSettings(_:)), keyEquivalent: ""))
         self.appMenu.addItem(NSMenuItem(title: "設定…", action: #selector(self.openConfigWindow(_:)), keyEquivalent: ""))
+        self.appMenu.addItem(NSMenuItem(title: "日本人名辞典の出典とライセンス…", action: #selector(self.openNameLicenses(_:)), keyEquivalent: ""))
         self.appMenu.addItem(NSMenuItem(title: "View on GitHub…", action: #selector(self.openGitHubRepository(_:)), keyEquivalent: ""))
         self.updateTransformSelectedTextMenuItemTitle()
     }
@@ -93,6 +94,12 @@ extension azooKeyMacInputController {
 
     func updateTransformSelectedTextMenuItemTitle(aiBackendEnabled: Bool = Config.AIBackendPreference().value != .off) {
         self.transformSelectedTextMenuItem.title = aiBackendEnabled ? TransformMenuTitle.normal : TransformMenuTitle.noBackend
+    }
+
+    @objc func openNameLicenses(_ sender: Any) {
+        if let folder = StandardDictionary.licenses {
+            NSWorkspace.shared.open(folder)
+        }
     }
 
     @objc func openGitHubRepository(_ sender: Any) {

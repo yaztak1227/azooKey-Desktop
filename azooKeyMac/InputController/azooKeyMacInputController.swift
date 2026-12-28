@@ -136,11 +136,21 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         let applicationDirectoryURL = AppGroup.memoryDirectoryURL()
         let containerURL = AppGroup.containerURL()
+        #if AZOOKEY_ISOLATED_TESTS
+        // The background test host has no AppDelegate or shared converter.
+        self.segmentsManager = SegmentsManager(
+            kanaKanjiConverter: StandardDictionary.converter(),
+            applicationDirectoryURL: applicationDirectoryURL,
+            containerURL: containerURL,
+            context: .init(useZenzai: false)
+        )
+        #else
         self.segmentsManager = SegmentsManager(
             kanaKanjiConverter: (NSApplication.shared.delegate as? AppDelegate)!.kanaKanjiConverter,
             applicationDirectoryURL: applicationDirectoryURL,
             containerURL: containerURL
         )
+        #endif
 
         self.appMenu = NSMenu(title: "azooKey")
         self.liveConversionToggleMenuItem = NSMenuItem()
@@ -161,7 +171,13 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         // PromptInputWindowの初期化
         self.promptInputWindow = PromptInputWindow()
 
+        #if AZOOKEY_ISOLATED_TESTS
+        // The server initializer requires an IMK client proxy. The test subclass
+        // supplies a local NSTextView via client() instead of registering a server.
+        super.init()
+        #else
         super.init(server: server, delegate: delegate, client: inputClient)
+        #endif
 
         // デリゲートの設定を super.init の後に移動
         self.candidatesViewController.delegate = self

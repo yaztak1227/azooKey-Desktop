@@ -27,6 +27,7 @@ let targets: [Target] = [
         capability: .buildTool(),
         dependencies: [.target(name: "git-info-generator")]
     ),
+    .plugin(name: "StandardDictionaryPlugin", capability: .buildTool()),
     .target(
         name: "Core",
         dependencies: [
@@ -35,9 +36,11 @@ let targets: [Target] = [
             .product(name: "Crypto", package: "swift-crypto"),
             .product(name: "ZIPFoundation", package: "ZIPFoundation")
         ],
+        resources: [.copy("JapaneseNames")],
         swiftSettings: [.interoperabilityMode(.Cxx)],
         plugins: [
-            .plugin(name: "GitInfoPlugin")
+            .plugin(name: "GitInfoPlugin"),
+            .plugin(name: "StandardDictionaryPlugin")
         ]
     ),
     .testTarget(

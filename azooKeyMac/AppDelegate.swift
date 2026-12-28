@@ -33,7 +33,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     weak var userDictionaryEditorWindow: NSWindow?
     var configWindowController: NSWindowController?
     var userDictionaryEditorWindowController: NSWindowController?
-    let kanaKanjiConverter = KanaKanjiConverter.withDefaultDictionary()
+    let kanaKanjiConverter = StandardDictionary.converter()
     private let learningDataCommitScheduler = DebouncedActionScheduler()
     private static let learningDataCommitDelay: TimeInterval = 2
 
