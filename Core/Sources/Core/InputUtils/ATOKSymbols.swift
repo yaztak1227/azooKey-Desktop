@@ -17,17 +17,9 @@ public struct ATOKSymbolContext {
         self.learnedWidths = learnedWidths
     }
 
-    private static func isLatinOrNumber(_ character: Character) -> Bool {
-        guard let scalar = character.unicodeScalars.first else { return false }
-        switch scalar.value {
-        case 48...57, 65...90, 97...122, 0xFF10...0xFF19, 0xFF21...0xFF3A, 0xFF41...0xFF5A: return true
-        default: return false
-        }
-    }
-
     static func isLatinContext(in text: String) -> Bool? {
         for character in text.reversed().prefix(while: { !$0.isNewline }) {
-            if Self.isLatinOrNumber(character) { return true }
+            if ATOKAlphanumeric.kind(of: character) != nil { return true }
             if ATOKReconversion.isKanji(character) || ATOKReconversion.isKana(character) { return false }
         }
         return nil
@@ -62,6 +54,54 @@ public struct ATOKSymbolContext {
         if character == "¥" { return "￥" }
         guard let ascii = character.asciiValue, let scalar = Unicode.Scalar(Int(ascii) + 0xFEE0) else { return character }
         return Character(scalar)
+    }
+}
+
+enum ATOKAlphanumeric: String {
+    case digit = "decimalDigits"
+    case letter = "latinLetters"
+
+    private static let widthOffset: UInt32 = 0xFEE0
+
+    private static func asciiScalar(_ character: Character) -> UInt32? {
+        guard character.unicodeScalars.count == 1, let scalar = character.unicodeScalars.first else { return nil }
+        if (0xFF01...0xFF5E).contains(scalar.value) { return scalar.value - widthOffset }
+        return scalar.value
+    }
+
+    static func kind(of character: Character) -> Self? {
+        guard let scalar = asciiScalar(character) else { return nil }
+        switch scalar {
+        case 48...57: return .digit
+        case 65...90, 97...122: return .letter
+        default: return nil
+        }
+    }
+
+    static func render(_ character: Character, fullWidth: Bool) -> Character {
+        guard kind(of: character) != nil, let ascii = asciiScalar(character),
+              let scalar = Unicode.Scalar(ascii + (fullWidth ? widthOffset : 0)) else { return character }
+        return Character(scalar)
+    }
+
+    /// 大小だけを変更し、入力中の英数字や記号の幅を保つ。
+    static func preserveWidth(in original: String, for variant: String) -> String {
+        String(zip(original, variant).map { before, after in
+            guard kind(of: before) == .letter else { return before }
+            return render(after, fullWidth: before.asciiValue == nil)
+        })
+    }
+
+    static func digitPiece(_ piece: InputPiece, fullWidth: Bool) -> InputPiece {
+        let digit: Character
+        switch piece {
+        case .character(let value): digit = value
+        case .key(_, let value, let modifiers) where modifiers.isEmpty: digit = value
+        default: return piece
+        }
+        guard kind(of: digit) == .digit else { return piece }
+        let intention = render(digit, fullWidth: fullWidth)
+        return intention == digit ? piece : .key(intention: intention, input: digit, modifiers: [])
     }
 }
 
@@ -106,7 +146,9 @@ enum ATOKSymbolWidthLearning {
 
     static func choices(in raw: String, fullWidth: Bool) -> [String: Bool] {
         raw.reduce(into: [:]) { result, character in
-            if (ATOKSymbolContext.isASCIISymbol(character) || character == "¥") && character != "," && character != "." {
+            if let kind = ATOKAlphanumeric.kind(of: character) {
+                result[kind.rawValue] = fullWidth
+            } else if (ATOKSymbolContext.isASCIISymbol(character) || character == "¥") && character != "," && character != "." {
                 result[String(character)] = fullWidth
             }
         }

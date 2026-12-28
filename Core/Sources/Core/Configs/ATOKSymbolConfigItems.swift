@@ -1,6 +1,38 @@
 import Foundation
 
 extension Config {
+    public enum ATOKAlphanumericWidth: String, Codable, CaseIterable, Sendable {
+        case halfWidth
+        case fullWidth
+        case learned
+
+        func isFullWidth(learned: Bool?) -> Bool {
+            switch self {
+            case .halfWidth: false
+            case .fullWidth: true
+            case .learned: learned ?? false
+            }
+        }
+    }
+
+    public struct ATOKLetterWidth: ConfigItem {
+        public init() {}
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.atokLetterWidth"
+        public var value: ATOKAlphanumericWidth {
+            get { ATOKAlphanumericWidth(rawValue: Config.string(forKey: Self.key) ?? "") ?? .learned }
+            nonmutating set { Config.set(newValue.rawValue, forKey: Self.key) }
+        }
+    }
+
+    public struct ATOKDigitWidth: ConfigItem {
+        public init() {}
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.atokDigitWidth"
+        public var value: ATOKAlphanumericWidth {
+            get { ATOKAlphanumericWidth(rawValue: Config.string(forKey: Self.key) ?? "") ?? .learned }
+            nonmutating set { Config.set(newValue.rawValue, forKey: Self.key) }
+        }
+    }
+
     public struct ATOKSymbolWidth: ConfigItem {
         public enum Value: String, Codable, CaseIterable, Sendable {
             case legacy

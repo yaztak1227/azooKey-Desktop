@@ -31,6 +31,17 @@ private func candidate(_ entries: [(text: String, reading: String)], learn: Bool
     #expect(ATOKBackspaceLearning.correction(of: candidate([("切嗣ぐ", "セツジ")]), keeping: "切嗣") == nil)
 }
 
+@Test func atokInteriorKanaDeletionPreservesTheOriginalReading() {
+    let original = candidate([("切り抜き", "キリヌキ")])
+    for text in ["切抜き", "切り抜", "切抜"] {
+        #expect(ATOKBackspaceLearning.correction(of: original, keeping: text) == .init(reading: "キリヌキ", text: text))
+    }
+    #expect(ATOKBackspaceLearning.correction(of: candidate([("お切り抜き", "オキリヌキ")]), keeping: "切抜き") == nil)
+    #expect(ATOKBackspaceLearning.correction(of: candidate([("写真", "シャシン"), ("を", "ヲ"), ("撮った", "トッタ")]),
+                                            keeping: "写真撮った") == nil)
+    #expect(ATOKBackspaceLearning.correction(of: original, keeping: "切き") == nil)
+}
+
 @Test func atokBackspaceConfirmsOnlyNativeTrailingDeletions() throws {
     func read(_ text: String) -> (NSRange) -> String? {
         { range in
@@ -41,8 +52,8 @@ private func candidate(_ entries: [(text: String, reading: String)], learn: Bool
     let original = "🍀前切嗣ぐぐ後"
     let edit = try #require(ATOKBackspaceLearning.Edit(text: "切嗣ぐぐ", location: 3,
                                                        documentLength: original.utf16.count, read: read(original)))
-    let once = try #require(edit.deletingLastCharacter())
-    let twice = try #require(once.deletingLastCharacter())
+    let once = try #require(edit.deleting(.backward, selection: NSRange(location: 7, length: 0)))
+    let twice = try #require(once.deleting(.backward, selection: NSRange(location: 6, length: 0)))
     func matches(_ text: String, location: Int = 5, length: Int = 0) -> Bool {
         twice.matches(documentLength: text.utf16.count, selection: NSRange(location: location, length: length), read: read(text))
     }
@@ -54,7 +65,31 @@ private func candidate(_ entries: [(text: String, reading: String)], learn: Bool
     #expect(!matches("🍀前切嗣先"))
     #expect(!matches("🍀右切嗣後"))
     #expect(!matches("🍀前切次後"))
-    #expect(twice.deletingLastCharacter()?.deletingLastCharacter() == nil)
+    #expect(twice.deleting(.backward, selection: NSRange(location: 5, length: 0)) == nil)
+}
+
+@Test func atokBackspaceTracksMiddleAndTrailingDeletionsInEitherOrder() throws {
+    func read(_ text: String) -> (NSRange) -> String? {
+        { range in Range(range, in: text).map { String(text[$0]) } }
+    }
+    func caret(_ location: Int) -> NSRange { NSRange(location: location, length: 0) }
+    let original = "🌱切り抜き後"
+    let start = try #require(ATOKBackspaceLearning.Edit(text: "切り抜き", location: 2,
+                                                       documentLength: original.utf16.count, read: read(original)))
+    let center = try #require(start.deleting(.backward, selection: caret(4)))
+    #expect(center.matches(documentLength: 6, selection: caret(3), read: read("🌱切抜き後")))
+    #expect(!center.matches(documentLength: 6, selection: caret(4), read: read("🌱切抜き後")))
+    let followedByTail = try #require(center.acceptingCaretMovement().deleting(.backward, selection: caret(5)))
+    #expect(followedByTail.matches(documentLength: 5, selection: caret(4), read: read("🌱切抜後")))
+    #expect(!followedByTail.matches(documentLength: 5, selection: caret(4), read: read("🌱切抜前")))
+
+    let tail = try #require(start.deleting(.backward, selection: caret(6)))
+    #expect(tail.matches(documentLength: 6, selection: caret(5), read: read("🌱切り抜後")))
+    let followedByCenter = try #require(tail.acceptingCaretMovement().deleting(.forward, selection: caret(3)))
+    #expect(followedByCenter.matches(documentLength: 5, selection: caret(3), read: read("🌱切抜後")))
+    #expect(start.deleting(.backward, selection: caret(7)) == nil)
+    #expect(start.deleting(.forward, selection: caret(2)) == nil)
+    #expect(start.deleting(.forward, selection: NSRange(location: 3, length: 1)) == nil)
 }
 
 @MainActor
@@ -128,4 +163,32 @@ private func candidate(_ entries: [(text: String, reading: String)], learn: Bool
     #expect(try ATOKBackspaceLearning.preferences(in: dir).isEmpty)
     #expect(try ATOKBackspaceLearning.storedPreferences(in: dir).isEmpty)
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("atok-backspace-preferences.json").path))
+}
+
+@MainActor
+@Test func atokInteriorDeletionLearnsTheFinalSpellingForTheUnchangedReading() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer {
+        try? ATOKBackspaceLearning.resetPreferences(in: directory)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let defaults = Config.userDefaults
+    let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    var settings = previous
+    settings[Config.KeyOperationStyle.key] = Config.KeyOperationStyle.Value.atok.rawValue
+    settings[Config.ATOKPreferLearnedSpelling.key] = true
+    settings[Config.Learning.key] = try JSONEncoder().encode(Config.Learning.Value.inputAndOutput)
+    defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+    defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+    let manager = SegmentsManager(kanaKanjiConverter: .withDefaultDictionary(), applicationDirectoryURL: directory,
+                                  containerURL: nil, context: .init(useZenzai: false))
+    manager.insertAtCursorPosition("きりぬき", inputStyle: .direct)
+    let commit = try #require(manager.atokCommit(in: .selecting, submitting: candidate([("切り抜き", "キリヌキ")])))
+    manager.stopComposition()
+    #expect(manager.learnATOKBackspace(commit, keeping: "切抜き"))
+    #expect(manager.learnATOKBackspace(commit, keeping: "切抜"))
+    #expect(try ATOKBackspaceLearning.storedPreferences(in: directory) == [.init(reading: "キリヌキ", text: "切抜")])
+    manager.insertAtCursorPosition("きりぬき", inputStyle: .direct)
+    #expect(manager.previewCandidate?.text == "切抜")
 }

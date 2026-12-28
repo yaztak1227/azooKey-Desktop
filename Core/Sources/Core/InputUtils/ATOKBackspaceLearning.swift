@@ -2,6 +2,11 @@ import Foundation
 import KanaKanjiConverterModuleWithDefaultDictionary
 
 public enum ATOKBackspaceLearning {
+    public enum Direction {
+        case backward
+        case forward
+    }
+
     /// 各アプリに削除を任せ、キャレットとその周囲を前後で照合する。
     public struct Edit {
         private static let contextLength = 16
@@ -10,6 +15,7 @@ public enum ATOKBackspaceLearning {
         private var documentLength: Int
         private let before: String
         private let after: String
+        private var expectedCaret: Int?
 
         public init?(text: String, location: Int, documentLength: Int, read: (NSRange) -> String?) {
             guard !text.isEmpty, location >= 0, (0..<NSNotFound).contains(documentLength),
@@ -26,19 +32,46 @@ public enum ATOKBackspaceLearning {
             self.after = after
         }
 
-        public func deletingLastCharacter() -> Self? {
+        public func deleting(_ direction: Direction, selection: NSRange) -> Self? {
+            guard let cursor = caretIndex(selection) else { return nil }
+            let position: String.Index
+            switch direction {
+            case .backward:
+                guard cursor > text.startIndex else { return nil }
+                position = text.index(before: cursor)
+            case .forward:
+                guard cursor < text.endIndex else { return nil }
+                position = cursor
+            }
+            let removed = text[position]
+            guard ATOKReconversion.isKana(removed) else { return nil }
             var edit = self
-            guard let last = edit.text.popLast(), !edit.text.isEmpty else { return nil }
-            edit.documentLength -= String(last).utf16.count
+            edit.text.remove(at: position)
+            guard !edit.text.isEmpty else { return nil }
+            let removedLength = String(removed).utf16.count
+            edit.documentLength -= removedLength
+            edit.expectedCaret = direction == .backward ? selection.location - removedLength : selection.location
+            return edit
+        }
+
+        public func acceptingCaretMovement() -> Self {
+            var edit = self
+            edit.expectedCaret = nil
             return edit
         }
 
         public func matches(documentLength: Int, selection: NSRange, read: (NSRange) -> String?) -> Bool {
             let end = location + text.utf16.count
-            guard documentLength == self.documentLength, selection == NSRange(location: end, length: 0) else { return false }
+            guard documentLength == self.documentLength, caretIndex(selection) != nil else { return false }
             return Self.matches(text, at: location, read: read)
                 && Self.matches(before, at: location - before.utf16.count, read: read)
                 && Self.matches(after, at: end, read: read)
+        }
+
+        private func caretIndex(_ selection: NSRange) -> String.Index? {
+            guard selection.length == 0, (location...location + text.utf16.count).contains(selection.location),
+                  expectedCaret == nil || expectedCaret == selection.location else { return nil }
+            return Range(NSRange(location: selection.location - location, length: 0), in: text)?.lowerBound
         }
 
         private static func read(_ read: (NSRange) -> String?, at location: Int, length: Int) -> String? {
@@ -66,7 +99,14 @@ public enum ATOKBackspaceLearning {
     /// 削除が形態素の境界に沿う場合は、残った形態素の読みをそのまま使う。
     static func correction(of candidate: Candidate, keeping text: String) -> Entry? {
         guard candidate.isLearningTarget, !text.isEmpty, text.count < candidate.text.count,
-              candidate.text.hasPrefix(text), candidate.data.map(\.word).joined() == candidate.text else { return nil }
+              candidate.data.map(\.word).joined() == candidate.text else { return nil }
+        if !candidate.text.hasPrefix(text) {
+            guard preservesLexicalContext(of: candidate, keeping: text) else { return nil }
+            let reading = candidate.data.map(\.ruby).joined().toKatakana()
+            let entry = Entry(reading: reading, text: text)
+            // 語の途中でかなを落とした表記は、確定時に使った読みで学習する。
+            return spellingVariant(entry.candidate(composingCount: .surfaceCount(reading.count)), of: candidate, reading: reading)
+        }
         let removed = candidate.text.dropFirst(text.count)
         guard removed.allSatisfy(ATOKReconversion.isKana) else { return nil }
         var data = candidate.data.filter { !$0.word.isEmpty }
@@ -101,6 +141,31 @@ public enum ATOKBackspaceLearning {
         let reading = words.map(\.ruby).joined().toKatakana()
         guard !reading.isEmpty, reading.allSatisfy(ATOKReconversion.isKana) else { return nil }
         return Entry(reading: reading, text: words.map(\.word).joined())
+    }
+
+    private static func preservesLexicalContext(of candidate: Candidate, keeping text: String) -> Bool {
+        let particles: Set<String> = ["は", "が", "の", "を", "に", "へ", "と", "で", "も", "から", "まで", "より", "って"]
+        var remaining = text[...]
+        var hasKanji = false
+        var offset = 0
+        for item in candidate.data {
+            let isParticle = !item.word.contains(where: ATOKReconversion.isKanji)
+                && (CIDData.isJoshi(cid: item.lcid) || CIDData.isJoshi(cid: item.rcid) || particles.contains(item.word))
+            for character in item.word {
+                if character == remaining.first {
+                    hasKanji = hasKanji || ATOKReconversion.isKanji(character)
+                    remaining = remaining.dropFirst()
+                } else {
+                    guard hasKanji, ATOKReconversion.isKana(character), !isParticle else { return false }
+                    #if os(macOS)
+                    if let range = ATOKReconversion.wordRange(in: candidate.text, cursor: offset),
+                       particles.contains((candidate.text as NSString).substring(with: range)) { return false }
+                    #endif
+                }
+                offset += String(character).utf16.count
+            }
+        }
+        return remaining.isEmpty
     }
 
     static func spellingVariant(_ choice: Candidate, of reference: Candidate, reading: String) -> Entry? {

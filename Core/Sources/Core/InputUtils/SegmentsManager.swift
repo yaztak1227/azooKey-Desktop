@@ -65,6 +65,7 @@ public final class SegmentsManager {
         let function: UserAction.Function
         let choices: [Candidate]
         let kanaSuffix: Int
+        let caseOnly: Bool
         let symbolWidths: [String: Bool]
     }
     private var postConversion: PostConversion?
@@ -398,7 +399,18 @@ public final class SegmentsManager {
             self.backspaceTypoCorrectionLock = nil
             self.shouldShowCandidateWindow = false
         }
-        self.composingText.insertAtCursorPosition(text, inputStyle: .direct)
+        let widths = atokAlphanumericWidths()
+        self.composingText.insertAtCursorPosition(text.map { character in
+            let intention: Character
+            switch ATOKAlphanumeric.kind(of: character) {
+            case .letter: intention = ATOKAlphanumeric.render(character, fullWidth: widths.letters)
+            case .digit: intention = ATOKAlphanumeric.render(character, fullWidth: widths.digits)
+            case nil: intention = character
+            }
+            let piece: InputPiece = intention == character ? .character(character)
+                : .key(intention: intention, input: character, modifiers: [])
+            return .init(piece: piece, inputStyle: .direct)
+        })
         self.lastOperation = .insert
     }
 
@@ -425,7 +437,8 @@ public final class SegmentsManager {
         let reading = String(target.convertTarget.dropLast(remaining.convertTarget.count))
         _ = target.moveCursorFromCursorPosition(count: reading.count - target.convertTargetCursorPosition)
         let raw = target.prefixToCursorPosition().input.map(\.piece).inputString(preferIntention: false)
-        let repeated = previous?.function == function
+        let caseOnly = function == .ten && showChoices && self.isTypingEnglish
+        let repeated = previous?.function == function && previous?.caseOnly == caseOnly
         var suffix = 0
         var symbolWidthSource = ""
         let texts: [String]
@@ -446,7 +459,12 @@ public final class SegmentsManager {
             let half = letters.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? letters
             symbolWidthSource = half
             texts = ATOKLetterCase.variants(half).map { variant in
-                let roman = function == .nine ? variant.applyingTransform(.fullwidthToHalfwidth, reverse: true) ?? variant : variant
+                let roman: String
+                if caseOnly {
+                    roman = ATOKAlphanumeric.preserveWidth(in: letters, for: variant)
+                } else {
+                    roman = function == .nine ? variant.applyingTransform(.fullwidthToHalfwidth, reverse: true) ?? variant : variant
+                }
                 return prefix + roman + suffixText
             }
         }
@@ -460,7 +478,8 @@ public final class SegmentsManager {
         self.predictionChoices = nil
         let symbolWidths = !showChoices && (function == .nine || function == .ten)
             ? ATOKSymbolWidthLearning.choices(in: symbolWidthSource, fullWidth: function == .nine) : [:]
-        self.postConversion = PostConversion(function: function, choices: choices, kanaSuffix: suffix, symbolWidths: symbolWidths)
+        self.postConversion = PostConversion(function: function, choices: choices, kanaSuffix: suffix, caseOnly: caseOnly,
+                                               symbolWidths: symbolWidths)
         self.selectionIndex = index
         self.shouldShowCandidateWindow = (showChoices || repeated) && choices.count > 1
         return self.shouldShowCandidateWindow ? .selecting : .previewing
@@ -498,7 +517,8 @@ public final class SegmentsManager {
     }
 
     @MainActor
-    public func insertAtCursorPosition(pieces: [InputPiece], inputStyle: InputStyle, atokArrow: Bool = false) {
+    public func insertAtCursorPosition(pieces: [InputPiece], inputStyle: InputStyle, atokArrow: Bool = false,
+                                       atokDigits: Bool = false) {
         self.conversionStartComposingText = nil
         self.lastInputStyle = inputStyle
         if atokArrow, !self.isTypingEnglish, pieces.inputString(preferIntention: false) == ">",
@@ -509,7 +529,15 @@ public final class SegmentsManager {
             self.composingText.deleteBackwardFromCursorPosition(count: 1)
             self.composingText.insertAtCursorPosition("->".map { .init(piece: .character($0), inputStyle: ATOKArrowInput.style) })
         } else {
-            self.composingText.insertAtCursorPosition(pieces.map { .init(piece: $0, inputStyle: inputStyle) })
+            let input: [InputPiece]
+            if atokDigits, pieces.inputString(preferIntention: false).contains(where: { ATOKAlphanumeric.kind(of: $0) == .digit }) {
+                let option = Config.ATOKDigitWidth().value
+                let fullWidth = option.isFullWidth(learned: option == .learned ? learnedATOKSymbolWidths[ATOKAlphanumeric.digit.rawValue] : nil)
+                input = pieces.map { ATOKAlphanumeric.digitPiece($0, fullWidth: fullWidth) }
+            } else {
+                input = pieces
+            }
+            self.composingText.insertAtCursorPosition(input.map { .init(piece: $0, inputStyle: inputStyle) })
         }
         self.lastOperation = .insert
         // ライブ変換がオフの場合は変換候補ウィンドウを出したい
@@ -748,6 +776,13 @@ public final class SegmentsManager {
         return (try? ATOKSymbolWidthLearning.widths(in: self.azooKeyMemoryDir)) ?? [:]
     }
 
+    @MainActor private func atokAlphanumericWidths() -> (letters: Bool, digits: Bool) {
+        let letter = Config.ATOKLetterWidth().value
+        let digit = Config.ATOKDigitWidth().value
+        let learned = letter == .learned || digit == .learned ? learnedATOKSymbolWidths : [:]
+        return (letter.isFullWidth(learned: learned[ATOKAlphanumeric.letter.rawValue]),
+                digit.isFullWidth(learned: learned[ATOKAlphanumeric.digit.rawValue]))
+    }
     @MainActor public func learnATOKSpaceWidth(fullWidth: Bool) {
         guard Config.Learning().value == .inputAndOutput else { return }
         do {
@@ -1674,7 +1709,7 @@ extension SegmentsManager {
             ? candidate ?? candidateToCommit(in: state, text: text) : nil
         let correctionSource: Candidate? = learningCandidate.flatMap {
             guard $0.isLearningTarget, $0.text == text, ATOKClauses.isAligned($0, with: convertTarget),
-                  text.contains(where: ATOKReconversion.isKanji), text.last.map(ATOKReconversion.isKana) == true else { return nil }
+                  text.contains(where: ATOKReconversion.isKanji), text.contains(where: ATOKReconversion.isKana) else { return nil }
             return $0
         }
         return ATOKCommit(text: text, input: composingText, original: conversionStartComposingText ?? composingText,

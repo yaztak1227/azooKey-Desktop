@@ -29,6 +29,8 @@ struct ConfigWindow: View {
     @ConfigState private var debugWindow = Config.DebugWindow()
     @ConfigState private var atokPrediction = Config.ATOKPrediction()
     @ConfigState private var atokSymbolWidth = Config.ATOKSymbolWidth()
+    @ConfigState private var atokLetterWidth = Config.ATOKLetterWidth()
+    @ConfigState private var atokDigitWidth = Config.ATOKDigitWidth()
     @ConfigState private var atokSpaceWidth = Config.ATOKSpaceWidth()
     @ConfigState private var atokPunctuation = Config.ATOKPunctuation()
     @ConfigState private var atokArrowConversion = Config.ATOKArrowConversion()
@@ -570,6 +572,16 @@ struct ConfigWindow: View {
         }
     }
 
+    private func atokAlphanumericWidthPicker(_ label: LocalizedStringKey,
+                                              selection: Binding<Config.ATOKAlphanumericWidth>) -> some View {
+        Picker(label, selection: selection) {
+            Text("半角に固定").tag(Config.ATOKAlphanumericWidth.halfWidth)
+            Text("全角に固定").tag(Config.ATOKAlphanumericWidth.fullWidth)
+            Text("学習に従う").tag(Config.ATOKAlphanumericWidth.learned)
+        }
+        .help("F9で全角、F10で半角に変換して確定すると文字種ごとに幅を学習します。学習前は半角です。")
+    }
+
     // MARK: - カスタマイズタブ
     @ViewBuilder
     private var customizeTabView: some View {
@@ -584,6 +596,8 @@ struct ConfigWindow: View {
                     inputStyle.value = .default
                     typeHalfSpace.value = true
                     atokSpaceWidth.value = .halfWidth
+                    atokLetterWidth.value = .learned
+                    atokDigitWidth.value = .learned
                     punctuationStyle.value = .kutenAndToten
                     liveConversion.value = false
                     shiftTemporaryEnglishInput.value = true
@@ -612,6 +626,8 @@ struct ConfigWindow: View {
                     Text("，と．").tag(Config.PunctuationStyle.Value.periodAndComma)
                 }
                 if keyOperationStyle.value == .atok {
+                    atokAlphanumericWidthPicker("英字の幅（ATOK風）", selection: $atokLetterWidth)
+                    atokAlphanumericWidthPicker("数字の幅（ATOK風）", selection: $atokDigitWidth)
                     Picker("スペースの幅（ATOK風）", selection: $atokSpaceWidth) {
                         Text("従来の設定に従う").tag(Config.ATOKSpaceWidth.Value.legacy)
                         Text("半角に固定").tag(Config.ATOKSpaceWidth.Value.halfWidth)
