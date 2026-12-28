@@ -1,6 +1,6 @@
 # Mac版ATOKとazooKeyの入力操作の比較
 
-対象は横書き、ローマ字入力、ATOK風、ライブ変換オフ。公式の[注目文節の移動](https://www.atok.com/other/support/howtouse/mac/tr/pgs/tr_tr_bunsetu_change.htm)、[文節区切りの修正](https://www.atok.com/other/support/howtouse/mac/cr/pgs/cr_tr_bunsetu.htm)、[推測変換](https://www.atok.com/other/support/howtouse/mac/ip/pgs/ip_conv_auto_tr.htm)、[キー一覧](https://www.atok.com/other/support/howtouse/mac/ap/pgs/ap_key.htm)、[一時英語入力](https://atok.com/other/support/howtouse/mac/ev/pgs/ev_modechg_shift.htm)、[英字の大小変換](https://www.atok.com/other/support/howtouse/mac/ip/pgs/ip_alpha_bigsmall.htm)、[コメント位置](https://atok.com/other/support/howtouse/mac/ev/pgs/ev_coment_hyoji.htm)を基準に、入力状態ごとに比較した。
+対象は横書き、ローマ字入力、ATOK風、ライブ変換オフ。公式の[確定のアンドゥ](https://atok.com/other/support/howtouse/mac/cr/pgs/cr_undo.htm)、[再変換](https://www.atok.com/other/support/howtouse/mac/tr/pgs/tr_rechg.htm)、[注目文節の移動](https://www.atok.com/other/support/howtouse/mac/tr/pgs/tr_tr_bunsetu_change.htm)、[文節区切りの修正](https://www.atok.com/other/support/howtouse/mac/cr/pgs/cr_tr_bunsetu.htm)、[推測変換](https://www.atok.com/other/support/howtouse/mac/ip/pgs/ip_conv_auto_tr.htm)、[キー一覧](https://www.atok.com/other/support/howtouse/mac/ap/pgs/ap_key.htm)、[一時英語入力](https://atok.com/other/support/howtouse/mac/ev/pgs/ev_modechg_shift.htm)、[英字の大小変換](https://www.atok.com/other/support/howtouse/mac/ip/pgs/ip_alpha_bigsmall.htm)、[コメント位置](https://atok.com/other/support/howtouse/mac/ev/pgs/ev_coment_hyoji.htm)を基準に、入力状態ごとに比較した。
 
 ## 今回の改善と確認手順
 
@@ -15,6 +15,13 @@
 | 部分確定 | 候補一覧の下矢印で次の候補へ移動 | 通常変換中は一覧でも ↓ または Control＋N で先頭から注目文節までを確定。変換器が区切りを返さない場合は表示候補が対象 |
 | 候補の移動 | 修飾付き上下キーが効かない | Control または Option と上下キーで候補を移動。通常変換は Space で次へ、↑ で前へ |
 | 省入力 | 開発用の予測機能がオフだとTabが効かない | 「とうき」などの入力中、Tabで省入力候補を選ぶ。Tab・↓・Spaceで次へ、Shift＋Tab・↑で前へ。Returnで確定し、Esc・Deleteで読みを復元。先頭候補はShift＋Returnで直接確定。Control＋Returnは入力先でメニューが開くことがある |
+| 確定の取り消し | 未入力時の Control＋Delete では取り消せない | 「公園に行きました」の確定直後に Control＋Delete。元の文節と注目位置で変換を再開し「公演に」に変更。別の入力、カーソル移動、本文の変更後は取り消さない。候補一覧では学習解除を維持 |
+| 確定後の削除からの学習 | 確定済みの表記を Delete で直すと、最初に確定した表記が学習される | 「きりつぐ」で「切嗣ぐ」を確定し Delete で「切嗣」に直す。入力先で削除が反映されたことを確認し、元の読みを使って「切嗣」を優先する |
+| 再変換 | 選択済みの語を変換できない | 「替える」を選択し Control＋Shift＋Y で候補を開き、Space で「買える」に変更。通常の日本語候補を顔文字や記号より先に表示する。候補選択中は Esc で元の表記、Delete で読みへ戻る。選択がなければ直前の確定または挿入点の単語を対象とする |
+| 記号の幅と矢印 | 記号の幅が従来の割り当てに従い、`->` が「ー＞」になる | 記号は従来・半角・全角・学習を選べる。F9またはF10で記号を変換して通常確定すると記号別に幅を学習する。日本語入力で `a->` が「あ→」、`ko-hi-` が「こーひー」になる |
+| スペースの幅 | 入力待機中のSpaceは従来の半角設定で決まる | ATOK風では従来・半角・全角・学習・文脈自動を選べる。自動では日本語のあとに全角、英数字のあとに半角を入力する。Shift＋Spaceは反対幅を入力し、学習モードではその幅を次回から使う。変換中のSpaceは候補操作に使う |
+| 句読点と表記の学習 | 句読点の形が設定一つで決まり、送り仮名の好みを指定できない | 句読点の自動設定で「日本語、」「ABC,」「3.14」を入力できる。固定設定とOptionによる切り替えも選べる。「切抜」のような同じ読みの表記を候補一覧で選んで確定すると、次回から優先できる |
+| 文節の境界 | 「映画を見」が一体化し「改善／します」が分離する | 助詞が独立し、前後の読みが表記と一致する場合に「映画を／見」と区切る。「男の子」やユーザ辞書の登録語は途中で割らず、サ変名詞に続く「します」をまとめる |
 | 学習しない確定 | Option＋Return が無効 | 表示中の文字列を確定し、辞書の学習処理を呼ばない |
 | 辞書の情報 | ヒントが保存されても変換中に見えない | 読みと単語が一致した候補に注釈。サイドペインには `details` のMarkdownだけを表示。Control＋W／End で開閉し、Shift を加えると閉じる |
 | 辞書の編集 | 基本設定の中から開く | 入力メニューまたは未入力時の Control＋Shift＋E から編集画面を開く |
@@ -23,10 +30,11 @@
 
 | 優先 | 場面 | ATOKの操作と現在の差 |
 | --- | --- | --- |
-| 高 | 文節境界 | 変換器の品詞と読みに基づくためATOKと区切りが異なることがある。学習で一語になった長い語は同じ読みの別候補と照合する。照合できない場合や、読み補正やテンプレートで元の入力と対応しない場合は自動分割しない |
+| 高 | 文節境界 | 変換器の品詞と読みに基づくためATOKと区切りが異なることがある。学習で一語になった箇所は、既存の境界を保ち、別候補で表記と読みを照合できた箇所に境界を補う |
 | 中 | 区切りの修正 | 左右キーで直後の文節と合わせて再変換する。ATOKのような区切り変更時の一時的な読み表示やマウスでの境界指定は未対応 |
 | 中 | 縦書き | 横書きと同じキーを使用する。ATOKの縦書き時の上下・左右の入れ替えは未対応 |
-| 高 | 確定の取り消し・再変換 | Control＋Delete は現状、候補の学習解除。ATOK の確定取消と競合する。Control＋Shift＋Y の再変換も未対応 |
+| 中 | 確定の取り消し | 直前の確定1回が対象。履歴を複数回さかのぼる操作、学習結果の巻き戻しは未対応 |
+| 中 | 再変換 | 本文と範囲を取得できる入力先に限る。新規の選択は日本語のかな・漢字と一部の句読点が対象で、長さの上限は UTF-16 で256単位。macOSの推定した読みが異なる場合は Delete で修正する |
 | 中 | 部分確定の粒度 | Shift＋↓ の1音確定と Page Up の先頭1文字確定は未対応。候補表示中はページ移動を優先 |
 | 中 | 英字入力 | Shift 再打は単独押しで復帰。大文字の連続入力を許容。英単語の推測候補は大小変換とは別途必要 |
 | 中 | 単語登録 | Control＋Shift＋E は編集画面への移動。選択文字列と読みを埋めた登録画面にはならない |

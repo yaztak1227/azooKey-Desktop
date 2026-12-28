@@ -251,3 +251,14 @@ func atokClauseKeysAndFullCommit(_ state: InputState) {
         return
     }
 }
+
+@Test func atokUndoAndReconversionKeysAreScopedToIdle() {
+    guard case .undoCommit = route(.none, 51, nil, [.control]).0,
+          case .reconvert = route(.none, 16, "Y", [.control, .shift]).0,
+          case .forgetMemory = route(.selecting, 51, nil, [.control]).0 else {
+        Issue.record("確定後の操作と候補一覧の学習解除が競合しています")
+        return
+    }
+    if case .undoCommit = route(.none, 51, nil, [.control], style: .standard).0 { Issue.record("標準設定") }
+    if case .reconvert = route(.composing, 16, "Y", [.control, .shift]).0 { Issue.record("未確定中") }
+}

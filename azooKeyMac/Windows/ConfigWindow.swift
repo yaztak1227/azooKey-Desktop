@@ -28,6 +28,11 @@ struct ConfigWindow: View {
     @ConfigState private var inferenceLimit = Config.ZenzaiInferenceLimit()
     @ConfigState private var debugWindow = Config.DebugWindow()
     @ConfigState private var atokPrediction = Config.ATOKPrediction()
+    @ConfigState private var atokSymbolWidth = Config.ATOKSymbolWidth()
+    @ConfigState private var atokSpaceWidth = Config.ATOKSpaceWidth()
+    @ConfigState private var atokPunctuation = Config.ATOKPunctuation()
+    @ConfigState private var atokArrowConversion = Config.ATOKArrowConversion()
+    @ConfigState private var atokPreferLearnedSpelling = Config.ATOKPreferLearnedSpelling()
     @ConfigState private var debugPredictiveTyping = Config.DebugPredictiveTyping()
     @ConfigState private var debugTypoCorrection = Config.DebugTypoCorrection()
     @ConfigState private var userDictionary = Config.UserDictionary()
@@ -238,6 +243,7 @@ struct ConfigWindow: View {
 
         do {
             try LegacyDataMigration.discardStagedLearning(for: AppGroup.memoryDirectoryURL())
+            try ATOKBackspaceLearning.resetPreferences(in: AppGroup.memoryDirectoryURL())
         } catch {
             learningResetMessage = .error(error.localizedDescription)
             return
@@ -547,6 +553,9 @@ struct ConfigWindow: View {
             LabeledContent("Control・Option＋← ／ →", value: "入力中は読みの両端、変換中は先頭・末尾の文節へ")
             LabeledContent("Return ／ Control＋M", value: "候補一覧を開いていても全文を一度に確定")
             LabeledContent("↓ ／ Control＋N", value: "通常変換中は部分確定。省入力の一覧では↓で次候補")
+            LabeledContent("Control＋Delete", value: "直前の確定を取り消す。候補一覧では学習を解除")
+            LabeledContent("Control＋Shift＋Y", value: "選択した日本語やカーソル位置の語を再変換")
+            LabeledContent("再変換中の Esc ／ Delete", value: "元の表記に戻す ／ 読みを編集")
             LabeledContent("Control＋G", value: "カーソルの右の文字を削除")
             LabeledContent("Option＋Return", value: "学習せずに確定")
             LabeledContent("Control＋W ／ End", value: "辞書の詳細を開く・閉じる")
@@ -574,6 +583,7 @@ struct ConfigWindow: View {
                     keyOperationStyle.value = .atok
                     inputStyle.value = .default
                     typeHalfSpace.value = true
+                    atokSpaceWidth.value = .halfWidth
                     punctuationStyle.value = .kutenAndToten
                     liveConversion.value = false
                     shiftTemporaryEnglishInput.value = true
@@ -591,13 +601,40 @@ struct ConfigWindow: View {
 
             Section {
                 Toggle("円記号の代わりにバックスラッシュを入力", isOn: $typeBackSlash)
-                Toggle("スペースは常に半角を入力", isOn: $typeHalfSpace)
+                if keyOperationStyle.value == .standard || atokSpaceWidth.value == .legacy {
+                    Toggle("スペースの既定を半角にする", isOn: $typeHalfSpace)
+                }
                 Toggle("Optionキーで直接全角英数を入力", isOn: $optionDirectFullWidthInput)
                 Picker("句読点の種類", selection: $punctuationStyle) {
                     Text("、と。").tag(Config.PunctuationStyle.Value.`kutenAndToten`)
                     Text("、と．").tag(Config.PunctuationStyle.Value.periodAndToten)
                     Text("，と。").tag(Config.PunctuationStyle.Value.kutenAndComma)
                     Text("，と．").tag(Config.PunctuationStyle.Value.periodAndComma)
+                }
+                if keyOperationStyle.value == .atok {
+                    Picker("スペースの幅（ATOK風）", selection: $atokSpaceWidth) {
+                        Text("従来の設定に従う").tag(Config.ATOKSpaceWidth.Value.legacy)
+                        Text("半角に固定").tag(Config.ATOKSpaceWidth.Value.halfWidth)
+                        Text("全角に固定").tag(Config.ATOKSpaceWidth.Value.fullWidth)
+                        Text("学習に従う").tag(Config.ATOKSpaceWidth.Value.learned)
+                        Text("文脈で自動").tag(Config.ATOKSpaceWidth.Value.contextual)
+                    }
+                    .help("日本語の未入力時に適用されます。Shift＋Spaceで反対の幅を入力し、学習モードではその幅が次回の既定になります。")
+                    Picker("記号の幅（ATOK風）", selection: $atokSymbolWidth) {
+                        Text("従来どおり").tag(Config.ATOKSymbolWidth.Value.legacy)
+                        Text("半角に固定").tag(Config.ATOKSymbolWidth.Value.halfWidth)
+                        Text("全角に固定").tag(Config.ATOKSymbolWidth.Value.fullWidth)
+                        Text("学習に従う").tag(Config.ATOKSymbolWidth.Value.learned)
+                    }
+                    .help("記号をF9で全角、F10で半角に変換して確定すると、その幅を学習します。")
+                    Picker("句読点の入力方式（ATOK風）", selection: $atokPunctuation) {
+                        Text("従来どおり").tag(Config.ATOKPunctuation.Value.legacy)
+                        Text("文脈で自動").tag(Config.ATOKPunctuation.Value.contextual)
+                        Text("半角に固定").tag(Config.ATOKPunctuation.Value.halfWidth)
+                        Text("日本語に固定").tag(Config.ATOKPunctuation.Value.japanese)
+                    }
+                    Toggle("「->」を「→」に変換", isOn: $atokArrowConversion)
+                    Toggle("学習した表記を優先", isOn: $atokPreferLearnedSpelling)
                 }
             } header: {
                 Label("入力オプション", systemImage: "character.cursor.ibeam")

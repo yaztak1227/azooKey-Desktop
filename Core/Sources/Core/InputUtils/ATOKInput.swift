@@ -21,15 +21,17 @@ public struct ATOKInputContext {
     public var spaceInsertsBlank: Bool
     public var hasPredictions: Bool
     public var selectingPrediction: Bool
+    public var idleSpace: ATOKSpaceContext?
 
     public init(shiftEnglishEnabled: Bool = false, typingEnglish: Bool = false,
                 spaceInsertsBlank: Bool = false,
-                hasPredictions: Bool = false, selectingPrediction: Bool = false) {
+                hasPredictions: Bool = false, selectingPrediction: Bool = false, idleSpace: ATOKSpaceContext? = nil) {
         self.shiftEnglishEnabled = shiftEnglishEnabled
         self.typingEnglish = typingEnglish
         self.spaceInsertsBlank = spaceInsertsBlank
         self.hasPredictions = hasPredictions
         self.selectingPrediction = selectingPrediction
+        self.idleSpace = idleSpace
     }
 
     private func actionIsUnknown(_ action: UserAction) -> Bool {
@@ -42,6 +44,14 @@ public struct ATOKInputContext {
         guard converting || state == .composing || state == .none else { return nil }
         let flags = event.modifierFlags
         let english = state == .composing && typingEnglish
+        if state == .none, flags.isSubset(of: [.shift]), let idleSpace, case .space(let legacyWidth) = action {
+            let shifted = flags.contains(.shift)
+            let fullWidth = idleSpace.prefersFullWidth(legacyWidth: legacyWidth, shifted: shifted)
+            if shifted && idleSpace.width == .learned {
+                return (.insertAndLearnATOKSpace(fullWidth: fullWidth), .fallthrough)
+            }
+            return (.insertWithoutMarkedText(fullWidth ? "　" : " "), .fallthrough)
+        }
         if shiftEnglishEnabled, let text = event.characters, text.count == 1,
            let scalar = text.unicodeScalars.first, (33...126).contains(scalar.value),
            flags.isSubset(of: [.shift]) {
@@ -51,6 +61,12 @@ public struct ATOKInputContext {
             }
         }
         let key = event.charactersIgnoringModifiers?.lowercased()
+        if state == .none, flags == [.control], event.keyCode == 51 {
+            return (.undoCommit, .fallthrough)
+        }
+        if state == .none, flags == [.control, .shift], key == "y" || event.keyCode == 16 && key == nil {
+            return (.reconvert, .fallthrough)
+        }
         if state == .none, flags == [.control, .shift], key == "e", case .unknown = action {
             return (.editDictionary, .fallthrough)
         }

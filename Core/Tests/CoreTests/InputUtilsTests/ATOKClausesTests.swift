@@ -116,3 +116,151 @@ private func select(_ text: String, in manager: SegmentsManager) throws {
     #expect(parts.map(\.reading).joined() == "きょうはいいてんきです")
     #expect(ATOKClauses.restoringBoundaries(of: learned, reading: "べつ", alternatives: [other]).count == 1)
 }
+
+@Test func atokBoundaryRecoveryKeepsExistingClauseAndOnlySplitsLearnedPhrase() {
+    func candidate(_ entries: [(String, String)], learned: String? = nil) -> Candidate {
+        let data = entries.map { word, ruby in
+            DicdataElement(word: word, ruby: ruby, cid: CIDData.一般名詞.cid, mid: 501, value: 0,
+                           metadata: word == learned ? .isLearned : [])
+        }
+        return Candidate(text: data.map(\.word).joined(), value: 0,
+                         composingCount: .surfaceCount(data.map(\.ruby).joined().count), lastMid: 501, data: data)
+    }
+    let reading = "しんかんせんいいてんきでした"
+    let original = candidate([("新幹線", "シンカンセン"), ("いい天気でした", "イイテンキデシタ")], learned: "いい天気でした")
+    let crossingBoundary = candidate([("新", "シン"), ("幹線いい", "カンセンイイ"), ("天気でした", "テンキデシタ")])
+    let extraSplit = candidate([("新", "シン"), ("幹線", "カンセン"), ("いい", "イイ"), ("天気でした", "テンキデシタ")])
+    let unchanged = ATOKClauses.restoringBoundaries(of: original, reading: reading, alternatives: [crossingBoundary])
+    #expect(unchanged.map(\.choice.text) == ["新幹線", "いい天気でした"])
+    let restored = ATOKClauses.restoringBoundaries(of: original, reading: reading, alternatives: [crossingBoundary, extraSplit])
+    #expect(restored.map(\.choice.text) == ["新幹線", "いい", "天気でした"])
+    #expect(restored.map(\.reading) == ["しんかんせん", "いい", "てんきでした"])
+}
+
+@Test func atokBoundaryRecoveryDoesNotGuessUnmatchedKanji() {
+    let learned = ATOKClauses.verbatim("大事海", reading: "だいじうみ")
+    let data = [("台", "ダイ"), ("事", "ジ"), ("海", "ウミ")].map {
+        DicdataElement(word: $0.0, ruby: $0.1, cid: CIDData.一般名詞.cid, mid: 501, value: 0)
+    }
+    let alternative = Candidate(text: "台事海", value: 0, composingCount: .surfaceCount(5), lastMid: 501, data: data)
+    let parts = ATOKClauses.restoringBoundaries(of: learned, reading: "だいじうみ", alternatives: [alternative],
+                                                isUnsegmentedText: true)
+    #expect(parts.map(\.choice.text) == ["大事海"])
+}
+
+@MainActor
+@Test func atokUndoRestoresFocusedChoiceAndOriginalKeys() throws {
+    let style = InputStyle.mapped(id: .defaultRomanToKana)
+    let manager = preview("watashihagakkouniikimasu", style: style)
+    #expect(manager.moveClause(1))
+    let saved = try #require(manager.atokCommit(in: .previewing))
+    #expect(manager.commitMarkedText(inputState: .previewing, learn: false) == "私は学校に行きます")
+    #expect(manager.restoreATOKCommit(saved, showChoices: false) == .previewing)
+    #expect(manager.focusedClauseOffset == 2)
+    #expect(marked(manager) == saved.text)
+    let state = manager.postConvert(.ten, from: .previewing, inputStyle: style)
+    #expect(marked(manager, state) == "私はgakkouni行きます")
+    manager.cancelConversion()
+    #expect(marked(manager, .composing) == "わたしはがっこうにいきます")
+}
+
+@MainActor
+@Test func atokUndoRestoresActualHomonymAndCanChangeIt() throws {
+    let manager = preview("こうえんにいきました")
+    try select("公演に", in: manager)
+    let saved = try #require(manager.atokCommit(in: .selecting))
+    #expect(manager.commitMarkedText(inputState: .selecting, learn: false) == "公演に行きました")
+    #expect(manager.restoreATOKCommit(saved, showChoices: false) == .previewing)
+    #expect(marked(manager) == "公演に行きました")
+    try select("公園に", in: manager)
+    #expect(manager.commitMarkedText(inputState: .selecting, learn: false) == "公園に行きました")
+}
+
+@MainActor
+@Test func atokUndoPlainReadingRemainsEditable() throws {
+    let manager = preview("かな")
+    manager.cancelConversion()
+    let saved = try #require(manager.atokCommit(in: .composing))
+    _ = manager.commitMarkedText(inputState: .composing, learn: false)
+    #expect(manager.restoreATOKCommit(saved, showChoices: false) == .composing)
+    manager.insertAtCursorPosition("です", inputStyle: .direct)
+    #expect(marked(manager, .composing) == "かなです")
+}
+
+@Test func atokUndoRequiresExactUTF16AndCaret() {
+    let target = NSRange(location: 2, length: 3)
+    func matches(_ actual: String?, _ location: Int = 5, _ length: Int = 0) -> Bool {
+        ATOKReconversion.canUndo("𠮷野", range: target, selection: NSRange(location: location, length: length), actual: actual)
+    }
+    #expect(matches("𠮷野"))
+    #expect(!matches("𠮷野", 4))
+    #expect(!matches("𠮷野", 5, 1))
+    #expect(!matches("𠮷田"))
+    #expect(!matches(nil))
+}
+
+@Test func atokReconversionRecognizesUnmarkedClientRanges() {
+    #expect(!ATOKReconversion.hasMarkedText(in: NSRange(location: NSNotFound, length: NSNotFound)))
+    #expect(!ATOKReconversion.hasMarkedText(in: NSRange(location: NSNotFound, length: 0)))
+    #expect(!ATOKReconversion.hasMarkedText(in: NSRange(location: 3, length: 0)))
+    #expect(ATOKReconversion.hasMarkedText(in: NSRange(location: 3, length: 2)))
+}
+
+#if os(macOS)
+@Test func atokJapaneseReadingAndWordRange() {
+    #expect(ATOKReconversion.reading(for: "替える") == "かえる")
+    #expect(ATOKReconversion.reading(for: "公園に行きました") == "こうえんにいきました")
+    #expect(ATOKReconversion.reading(for: "カエル") == "かえる")
+    #expect(ATOKReconversion.reading(for: "学校\n休み") == nil)
+    #expect(ATOKReconversion.reading(for: "abc") == nil)
+    #expect(ATOKReconversion.reading(for: String(repeating: "あ", count: 257)) == nil)
+    #expect(ATOKReconversion.wordRange(in: "🍎替える", cursor: 3) == NSRange(location: 2, length: 3))
+    #expect(ATOKReconversion.wordRange(in: "🍎替える", cursor: 5) == NSRange(location: 2, length: 3))
+}
+
+@MainActor
+@Test func atokReconversionOpensOnOriginalText() throws {
+    let manager = preview("かな")
+    #expect(!manager.reconvertATOK("替える"))
+    manager.stopComposition()
+    #expect(manager.reconvertATOK("替える"))
+    #expect(marked(manager, .selecting) == "替える")
+    guard case .selecting(let choices, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+        Issue.record("再変換の候補が表示されません")
+        return
+    }
+    let index = try #require(choices.firstIndex { $0.text == "買える" })
+    #expect(index < (choices.firstIndex { !ATOKReconversion.isJapaneseText($0.text) } ?? choices.endIndex))
+    for _ in 0..<index { manager.requestSelectingNextCandidate() }
+    #expect(manager.commitMarkedText(inputState: .selecting, learn: false) == "買える")
+    #expect(manager.reconvertATOK("公演に行きました"))
+    #expect(marked(manager, .selecting) == "公演に行きました")
+    #expect(manager.moveClause(1))
+    #expect(manager.focusedClauseOffset == 3)
+}
+
+@Test func atokInternalParticlesAreAlignedAndRespectUserEntries() {
+    for (text, reading, expected) in [("映画を見", "えいがをみ", ["映画を", "見"]),
+                                     ("映画を見", "えいがをけん", ["映画を見"]),
+                                     ("写真を撮って", "しゃしんをとって", ["写真を", "撮って"]),
+                                     ("今日の天気", "きょうのてんき", ["今日の", "天気"]),
+                                     ("男の子", "おとこのこ", ["男の子"]),
+                                     ("間に合う", "まにあう", ["間に合う"])] {
+        let candidate = ATOKClauses.verbatim(text, reading: reading)
+        let parts = ATOKClauses.split(candidate, reading: reading)
+        #expect(parts.map(\.choice.text) == expected)
+        #expect(parts.map(\.reading).joined() == reading)
+        let registered = Candidate(text: text, value: 0, composingCount: .surfaceCount(reading.count), lastMid: 501,
+            data: [.init(word: text, ruby: reading.toKatakana(), cid: 1285, mid: 501, value: 0, metadata: .isFromUserDictionary)])
+        #expect(ATOKClauses.split(registered, reading: reading).count == 1)
+    }
+}
+#endif
+
+@Test func atokSahenInflectionStaysWithNoun() {
+    let candidate = Candidate(text: "改善します", value: 0, composingCount: .surfaceCount(7), lastMid: 501,
+        data: [.init(word: "改善", ruby: "カイゼン", cid: 1283, mid: 501, value: 0),
+               .init(word: "し", ruby: "シ", cid: 610, mid: 501, value: 0),
+               .init(word: "ます", ruby: "マス", cid: 491, mid: 501, value: 0)])
+    #expect(ATOKClauses.split(candidate, reading: "かいぜんします").count == 1)
+}

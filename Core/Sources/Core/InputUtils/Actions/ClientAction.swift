@@ -16,6 +16,9 @@ public enum ClientAction {
     case showDictionaryComment(close: Bool)
     case scrollDictionaryComment(Int)
     case editDictionary
+    case undoCommit
+    case reconvert
+    case insertAndLearnATOKSpace(fullWidth: Bool)
     case moveReadingCursor(Int)
     case moveClause(Int)
     case deleteForward

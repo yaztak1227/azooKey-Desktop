@@ -1,3 +1,4 @@
+import Foundation
 import KanaKanjiConverterModuleWithDefaultDictionary
 
 /// 変換中の各文節。読みは元のかな列、表記はユーザが最後に選んだ候補。
@@ -5,6 +6,7 @@ struct ATOKClauses {
     struct Part {
         let reading: String
         var choice: Candidate
+        var spellingVariant: ATOKBackspaceLearning.Entry?
         var spellings: [String] { [choice.text, reading.toHiragana(), reading.toKatakana()] }
     }
 
@@ -12,18 +14,33 @@ struct ATOKClauses {
     var original: Candidate?
     var focus = 0
     var alternatives: [Candidate] = []
+    var isReconversion = false
 
     var current: Part { parts[focus] }
     var start: Int { parts.prefix(focus).reduce(0) { $0 + $1.reading.count } }
     var prefix: String { parts.prefix(focus).map(\.choice.text).joined() }
     var suffix: String { parts.dropFirst(focus + 1).map(\.choice.text).joined() }
 
+    static func verbatim(_ text: String, reading: String) -> Candidate {
+        Candidate(text: text, value: 0, composingCount: .surfaceCount(reading.count),
+                  lastMid: MIDData.一般.mid, data: [
+                    .init(word: text, ruby: reading.toKatakana(), cid: CIDData.一般名詞.cid,
+                          mid: MIDData.一般.mid, value: 0)
+                  ], isLearningTarget: false)
+    }
+
+    static func isAligned(_ candidate: Candidate, with reading: String) -> Bool {
+        candidate.data.map(\.word).joined() == candidate.text
+            && candidate.data.map(\.ruby).joined().toKatakana() == reading.toKatakana()
+    }
+
     /// 「私 / は学校 / に行きます」のような辞書の連結語を、助詞の直後で区切れるようにする。
     private static func separateParticles(_ data: [DicdataElement]) -> [DicdataElement] {
         let particles = ["から", "まで", "より", "では", "には", "とは", "は", "が", "を", "に", "へ", "で", "と", "も", "の"]
         var result: [DicdataElement] = []
         for item in data {
-            guard !result.isEmpty, CIDData.isJoshi(cid: item.lcid), item.lcid != item.rcid,
+            guard !result.isEmpty, !item.metadata.contains(.isFromUserDictionary),
+                  CIDData.isJoshi(cid: item.lcid), item.lcid != item.rcid,
                   let particle = particles.first(where: { item.word.hasPrefix($0) }),
                   item.word.count > particle.count, item.ruby.count > particle.count,
                   item.ruby.hasPrefix(particle.toKatakana()) else {
@@ -41,56 +58,107 @@ struct ATOKClauses {
         return result
     }
 
-    /// 学習で隣の文節と結合された場合は、同じ読みの候補から境界だけを復元する。
-    /// 前後から照合しても複数の表記が未解決なら、推測で区切らない。
-    static func restoringBoundaries(of candidate: Candidate, reading: String, alternatives: [Candidate]) -> [Part] {
+    /// 「映画を見」のように助詞が語の内部に隠れた連結語を切り出す。
+    /// 「男の子」等は形態素の途中で区切らず、前後の読みと照合する。
+    private static func separateInternalParticles(_ item: DicdataElement) -> [DicdataElement] {
+        #if os(macOS)
+        guard !item.metadata.contains(.isFromUserDictionary), item.word.count >= 3,
+              item.word.utf16.count <= ATOKReconversion.limit else { return [item] }
+        let word = item.word
+        for index in word.indices.dropFirst().dropLast() where "をのがはにでとへも".contains(word[index]) {
+            let after = word.index(after: index)
+            guard ATOKReconversion.isKanji(word[word.index(before: index)]),
+                  ATOKReconversion.isKanji(word[after]) else { continue }
+            let offset = index.utf16Offset(in: word)
+            guard ATOKReconversion.wordRange(in: word, cursor: offset) == NSRange(location: offset, length: 1)
+            else { continue }
+            let left = String(word[..<after])
+            let right = String(word[after...])
+            guard let prefix = ATOKReconversion.reading(for: left)?.toKatakana(),
+                  let suffix = ATOKReconversion.reading(for: right)?.toKatakana(),
+                  prefix + suffix == item.ruby.toKatakana(),
+                  prefix.hasSuffix(String(word[index]).toKatakana()) else { continue }
+            var head = item
+            head.word = left
+            head.ruby = prefix
+            head.rcid = CIDData.係助詞ハ.cid
+            var tail = item
+            tail.word = right
+            tail.ruby = suffix
+            tail.lcid = CIDData.一般名詞.cid
+            return [head] + separateInternalParticles(tail)
+        }
+        #endif
+        return [item]
+    }
+
+    /// サ変接続名詞に続く「する」の活用を、独立した文節にしない。
+    private static func continuesSahen(_ previous: Candidate?, _ clause: Candidate) -> Bool {
+        guard previous?.data.last?.rcid == 1283, let next = clause.data.first,
+              (599...610).contains(next.lcid) else { return false }
+        return ["し", "すれ", "する", "しろ", "せ", "さ"].contains(next.word)
+    }
+
+    /// 学習や再変換で単一の語として扱われた箇所に、表記と読みが揃う辞書の境界を補う。
+    static func restoringBoundaries(of candidate: Candidate, reading: String, alternatives: [Candidate],
+                                    isUnsegmentedText: Bool = false) -> [Part] {
         let initial = split(candidate, reading: reading)
-        guard candidate.data.map(\.ruby).joined().toKatakana() == reading.toKatakana(),
-              candidate.data.map(\.word).joined() == candidate.text else { return initial }
-        for alternative in alternatives.prefix(12) {
-            var parts = split(alternative, reading: reading)
+        guard isAligned(candidate, with: reading) else { return initial }
+        let references = alternatives.prefix(12)
+        for alternative in references.filter({ $0.text == candidate.text }) + references.filter({ $0.text != candidate.text }) {
+            let parts = split(alternative, reading: reading)
             guard parts.count > initial.count else { continue }
             var text = candidate.text[...]
-            var range = parts.indices
-            while let first = range.first, let last = range.last {
-                let index: Int
-                let word: String
-                if first == last {
-                    guard !text.isEmpty else { break }
-                    (index, word) = (first, String(text))
-                } else if let match = parts[first].spellings.first(where: { text.hasPrefix($0) }) {
-                    (index, word) = (first, match)
-                } else if let match = parts[last].spellings.first(where: { text.hasSuffix($0) }) {
-                    (index, word) = (last, match)
-                } else {
-                    break
-                }
-                if parts[index].choice.text != word {
-                    let ruby = parts[index].reading.toKatakana()
-                    parts[index].choice = Candidate(text: word, value: candidate.value,
-                        composingCount: .surfaceCount(ruby.count), lastMid: candidate.lastMid,
-                        data: [.init(word: word, ruby: ruby, cid: CIDData.一般名詞.cid,
-                                     mid: candidate.lastMid, value: candidate.value)])
-                }
-                if index == first {
-                    text = text.dropFirst(word.count)
-                    range = range.dropFirst()
-                } else {
-                    text = text.dropLast(word.count)
-                    range = range.dropLast()
-                }
+            var matched: [Part] = []
+            for part in parts {
+                guard let word = part.spellings.first(where: { !$0.isEmpty && text.hasPrefix($0) }) else { break }
+                let choice = word == part.choice.text ? part.choice : verbatim(word, reading: part.reading)
+                matched.append(Part(reading: part.reading, choice: choice))
+                text = text.dropFirst(word.count)
             }
-            if range.isEmpty && text.isEmpty { return parts }
+            guard text.isEmpty, matched.count == parts.count else { continue }
+            if let restored = preservingBoundaries(in: initial, with: matched, isUnsegmentedText: isUnsegmentedText),
+               restored.count > initial.count {
+                return restored
+            }
         }
         return initial
+    }
+
+    private static func preservingBoundaries(in initial: [Part], with matched: [Part],
+                                             isUnsegmentedText: Bool) -> [Part]? {
+        var references = matched[...]
+        var restored: [Part] = []
+        for part in initial {
+            var remaining = part.reading.count
+            var end = references.startIndex
+            while end < references.endIndex && remaining > 0 {
+                remaining -= references[end].reading.count
+                end += 1
+            }
+            let aligned = references[..<end]
+            guard remaining == 0, aligned.map(\.choice.text).joined() == part.choice.text else { return nil }
+            let canSplit = !part.choice.data.contains(where: { $0.metadata.contains(.isFromUserDictionary) })
+                && (isUnsegmentedText || part.choice.data.contains(where: { $0.metadata.contains(.isLearned) }))
+            if aligned.count > 1 && canSplit {
+                for reference in aligned {
+                    var choice = reference.choice
+                    choice.isLearningTarget = choice.isLearningTarget && part.choice.isLearningTarget
+                    restored.append(Part(reading: reference.reading, choice: choice))
+                }
+            } else {
+                restored.append(part)
+            }
+            references = references[end...]
+        }
+        return restored
     }
 
     /// テンプレート展開や読み補正で元の文字列と対応しない候補は分割しない。
     static func split(_ candidate: Candidate, reading: String) -> [Part] {
         let whole = [Part(reading: reading, choice: candidate)]
-        guard candidate.data.map(\.word).joined() == candidate.text,
-              candidate.data.map(\.ruby).joined().toKatakana() == reading.toKatakana() else { return whole }
-        var data = separateParticles(candidate.data)[...]
+        guard isAligned(candidate, with: reading) else { return whole }
+        var data = separateParticles(candidate.data).flatMap(separateInternalParticles)[...]
         var remaining = reading[...]
         var parts: [Part] = []
         while !data.isEmpty {
@@ -98,7 +166,17 @@ struct ATOKClauses {
             let count = clause.rubyCount
             guard count > 0, count <= remaining.count, !clause.text.isEmpty else { return whole }
             clause.isLearningTarget = candidate.isLearningTarget
-            parts.append(Part(reading: String(remaining.prefix(count)), choice: clause))
+            let ruby = String(remaining.prefix(count))
+            if continuesSahen(parts.last?.choice, clause) {
+                let previous = parts.removeLast()
+                let merged = previous.reading + ruby
+                let choice = Candidate(text: previous.choice.text + clause.text, value: candidate.value,
+                    composingCount: .surfaceCount(merged.count), lastMid: clause.lastMid,
+                    data: previous.choice.data + clause.data, isLearningTarget: candidate.isLearningTarget)
+                parts.append(Part(reading: merged, choice: choice))
+            } else {
+                parts.append(Part(reading: ruby, choice: clause))
+            }
             remaining = remaining.dropFirst(count)
             data = data.dropFirst(clause.data.count)
         }

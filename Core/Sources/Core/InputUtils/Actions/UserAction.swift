@@ -112,7 +112,8 @@ public enum UserAction {
         inputLanguage: InputLanguage,
         typeBackSlash: Bool? = nil,
         transformShortcut: KeyboardShortcut? = nil,
-        keyOperationStyle: Config.KeyOperationStyle.Value? = nil
+        keyOperationStyle: Config.KeyOperationStyle.Value? = nil,
+        atokSymbols: ATOKSymbolContext? = nil
     ) -> UserAction {
         let typeBackSlash = typeBackSlash ?? Config.TypeBackSlash().value
         let transformShortcut = transformShortcut ?? Config.TransformShortcut().value
@@ -124,7 +125,9 @@ public enum UserAction {
                 return string.map { .character($0) }
             case .japanese:
                 return string.map {
-                    .key(intention: intention($0, invertPunctuation: invertPunctuation), input: $0, modifiers: [])
+                    let resolved = keyOperationStyle == .atok
+                        ? atokSymbols?.intention(for: $0, invertPunctuation: invertPunctuation) : nil
+                    return .key(intention: resolved ?? intention($0, invertPunctuation: invertPunctuation), input: $0, modifiers: [])
                 }
             }
         }
