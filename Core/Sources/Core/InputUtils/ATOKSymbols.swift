@@ -7,14 +7,17 @@ public struct ATOKSymbolContext {
     public var readingBeforeCursor: String
     public var committedBeforeCursor: String
     public var learnedWidths: [String: Bool]
+    public var overrides: Config.ATOKSymbolOverrides.Value
 
     public init(width: Config.ATOKSymbolWidth.Value, punctuation: Config.ATOKPunctuation.Value,
-                readingBeforeCursor: String = "", committedBeforeCursor: String = "", learnedWidths: [String: Bool] = [:]) {
+                readingBeforeCursor: String = "", committedBeforeCursor: String = "", learnedWidths: [String: Bool] = [:],
+                overrides: Config.ATOKSymbolOverrides.Value = [:]) {
         self.width = width
         self.punctuation = punctuation
         self.readingBeforeCursor = readingBeforeCursor
         self.committedBeforeCursor = committedBeforeCursor
         self.learnedWidths = learnedWidths
+        self.overrides = overrides
     }
 
     static func isLatinContext(in text: String) -> Bool? {
@@ -31,16 +34,46 @@ public struct ATOKSymbolContext {
     }
 
     func intention(for character: Character, invertPunctuation: Bool) -> Character? {
+        let rule = overrides[String(character)] ?? .inherit
+        let text = readingBeforeCursor.isEmpty ? committedBeforeCursor : readingBeforeCursor
+        if character == "/" {
+            switch rule {
+            case .contextual:
+                // 連続したスラッシュや URL の :// を中点に変えない。
+                if let last = text.last, ATOKAlphanumeric.kind(of: last) != nil || last == "/" {
+                    return "/"
+                }
+                if text.last == ":", text.dropLast().last.flatMap(ATOKAlphanumeric.kind) != nil { return "/" }
+                return "・"
+            case .japanese: return "・"
+            case .halfDot: return "･"
+            default: break
+            }
+        }
         if character == "," || character == "." {
+            let punctuation: Config.ATOKPunctuation.Value
+            switch rule {
+            case .japanese: punctuation = .japanese
+            case .contextual: punctuation = .contextual
+            case .halfWidth: punctuation = .halfWidth
+            case .fullWidth:
+                return invertPunctuation ? (character == "," ? "、" : "。") : Self.fullWidth(character)
+            default: punctuation = self.punctuation
+            }
             guard punctuation != .legacy else { return nil }
-            let text = readingBeforeCursor.isEmpty ? committedBeforeCursor : readingBeforeCursor
             let halfWidth = punctuation == .halfWidth || (punctuation == .contextual && Self.isLatinContext(in: text) == true)
             if halfWidth != invertPunctuation { return character }
             return character == "," ? "、" : "。"
         }
         guard Self.isASCIISymbol(character) || character == "¥" else { return nil }
         if character == "-", let last = readingBeforeCursor.last, ATOKReconversion.isKana(last) { return "ー" }
-        switch width {
+        let effectiveWidth: Config.ATOKSymbolWidth.Value = switch rule {
+        case .halfWidth: .halfWidth
+        case .fullWidth: .fullWidth
+        case .learned: .learned
+        default: width
+        }
+        switch effectiveWidth {
         case .legacy: return nil
         case .halfWidth: return character
         case .fullWidth: return Self.fullWidth(character)
@@ -126,6 +159,30 @@ public struct ATOKSpaceContext {
         }
         // 従来の UserAction は Shift による反転を適用済み。
         return fullWidth.map { $0 != shifted } ?? legacyWidth
+    }
+}
+
+/// スラッシュ由来の中点だけを一つの入力表で扱い、F10 用の元キーを残す。
+enum ATOKMiddleDotInput {
+    @MainActor static let halfDots = style(named: "halfDots", output: "･･･")
+    @MainActor private static let ellipsis = style(named: "ellipsis", output: "…")
+
+    @MainActor private static func style(named id: String, output: String) -> InputStyle {
+        let name = "azooKeyMac.atok.\(id)"
+        let table = InputTable(baseMapping: [
+            Array(repeating: .piece(.character("・")), count: 3): output.map { .character($0) }
+        ])
+        InputStyleManager.registerInputStyle(table: table, for: name)
+        return .mapped(id: .tableName(name))
+    }
+
+    @MainActor static func style(for piece: InputPiece, rule: Config.ATOKTripleDot.Value) -> InputStyle? {
+        guard case .key("・", "/", _) = piece else { return nil }
+        switch rule {
+        case .unchanged: return nil
+        case .halfDots: return halfDots
+        case .ellipsis: return ellipsis
+        }
     }
 }
 

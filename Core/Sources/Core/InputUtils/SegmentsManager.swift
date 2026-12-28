@@ -453,6 +453,10 @@ public final class SegmentsManager {
         case .eight:
             texts = [reading.toKatakana().applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? reading]
         case .nine, .ten:
+            if let part = clauses?.current, part.isMiddleDotRun {
+                texts = [part.middleDots(fullWidth: function == .nine)]
+                break
+            }
             let prefix = String(reading.prefix(self.temporaryEnglishStart ?? 0))
             let suffixText = self.isTypingEnglish ? String(reading.dropFirst(self.composingText.convertTargetCursorPosition)) : ""
             let letters = self.isTypingEnglish ? String(reading.dropFirst(prefix.count).dropLast(suffixText.count)) : raw
@@ -518,7 +522,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func insertAtCursorPosition(pieces: [InputPiece], inputStyle: InputStyle, atokArrow: Bool = false,
-                                       atokDigits: Bool = false) {
+                                       atokDigits: Bool = false, atokTripleDot: Config.ATOKTripleDot.Value = .unchanged) {
         self.conversionStartComposingText = nil
         self.lastInputStyle = inputStyle
         if atokArrow, !self.isTypingEnglish, pieces.inputString(preferIntention: false) == ">",
@@ -537,7 +541,10 @@ public final class SegmentsManager {
             } else {
                 input = pieces
             }
-            self.composingText.insertAtCursorPosition(input.map { .init(piece: $0, inputStyle: inputStyle) })
+            let dotRule: Config.ATOKTripleDot.Value = isTypingEnglish ? .unchanged : atokTripleDot
+            self.composingText.insertAtCursorPosition(input.map { piece in
+                .init(piece: piece, inputStyle: ATOKMiddleDotInput.style(for: piece, rule: dotRule) ?? inputStyle)
+            })
         }
         self.lastOperation = .insert
         // ライブ変換がオフの場合は変換候補ウィンドウを出したい
@@ -646,7 +653,16 @@ public final class SegmentsManager {
             self.didExperienceSegmentEdition = false
             previousComposingText = self.composingText.prefixToCursorPosition()
         }
-        self.composingText.deleteBackwardFromCursorPosition(count: count)
+        // 3打目で幅を変えたときは、BS で2打目の状態に戻す。
+        // 変換後の表示を切り詰めると元の / が失われ、再入力や F10 が効かなくなる。
+        let dotKeys = previousComposingText.input.suffix(3)
+        if count == 1, previousComposingText.convertTarget.hasSuffix("･･･"),
+           dotKeys.count == 3, dotKeys.allSatisfy({ $0.inputStyle == ATOKMiddleDotInput.halfDots }) {
+            self.composingText.deleteBackwardFromCursorPosition(count: 3)
+            self.composingText.insertAtCursorPosition(Array(dotKeys.prefix(2)))
+        } else {
+            self.composingText.deleteBackwardFromCursorPosition(count: count)
+        }
         self.lastOperation = .delete
         // ライブ変換がオフの場合は変換候補ウィンドウを出したい
         self.shouldShowCandidateWindow = !self.liveConversionEnabled
@@ -1791,7 +1807,16 @@ extension SegmentsManager {
     @MainActor
     public func beginATOKClauses() {
         guard clauses == nil, !isPostConverting, !isSelectingPrediction,
-              !didExperienceSegmentEdition, let preview = previewCandidate else { return }
+              !didExperienceSegmentEdition else { return }
+        if let parts = ATOKClauses.separatingMiddleDots(in: convertTarget, splitText: { reading in
+            let choice = clauseCandidates(reading, rich: false).first ?? ATOKClauses.verbatim(reading, reading: reading)
+            return ATOKClauses.split(choice, reading: reading)
+        }) {
+            clauses = ATOKClauses(parts: parts)
+            requestResettingSelection()
+            return
+        }
+        guard let preview = previewCandidate else { return }
         let parts: [ATOKClauses.Part]
         if convertTarget.count >= 4, ATOKClauses.isAligned(preview, with: convertTarget),
            preview.data.contains(where: { $0.metadata.contains(.isLearned) }) {
@@ -1844,8 +1869,14 @@ extension SegmentsManager {
         let choice = selectedCandidate ?? session.current.choice
         session.parts[session.focus].choice = choice
         var seen: Set<String> = [choice.text]
-        let candidates = available ?? clauseCandidates(session.current.reading, rich: true)
-        let fallback = context.useZenzai ? dictionaryClauses(session.current.reading) : []
+        let part = session.current
+        let candidates: [Candidate]
+        if part.isMiddleDotRun {
+            candidates = [true, false].map { ATOKClauses.verbatim(part.middleDots(fullWidth: $0), reading: part.reading) }
+        } else {
+            candidates = available ?? clauseCandidates(part.reading, rich: true)
+        }
+        let fallback = context.useZenzai && !part.isMiddleDotRun ? dictionaryClauses(part.reading) : []
         let alternatives = (Array(candidates.prefix(3)) + fallback + Array(candidates.dropFirst(3))).filter {
             seen.insert($0.text).inserted
         }
@@ -1899,7 +1930,13 @@ extension SegmentsManager {
         }
         guard var session = clauses else { return false }
         let index = session.focus
-        let end = min(index + 2, session.parts.count)
+        // 中点の手前を縮めても、右側の中点まで再分割しない。
+        let limit = min(index + 2, session.parts.count)
+        let end = index + 1 < limit && session.parts[index + 1].isMiddleDotRun ? index + 1 : limit
+        if session.current.isMiddleDotRun {
+            if !shouldShowCandidateWindow { loadClauseChoices() }
+            return true
+        }
         let pair = session.parts[index..<end].map(\.reading).joined()
         let length = session.current.reading.count + delta
         guard (1...pair.count).contains(length) else {

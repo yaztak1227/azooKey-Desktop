@@ -49,6 +49,36 @@ extension Config {
         }
     }
 
+    public struct ATOKSymbolOverrides: ConfigItem {
+        public enum Rule: String, Codable, Sendable {
+            case inherit, contextual, japanese, halfDot, halfWidth, fullWidth, learned
+        }
+        public typealias Value = [String: Rule]
+        public init() {}
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.atokSymbolOverrides"
+        public var value: Value {
+            get {
+                let rules = Config.object(forKey: Self.key) as? [String: String] ?? [:]
+                return rules.compactMapValues(Rule.init(rawValue:))
+            }
+            nonmutating set {
+                Config.set(newValue.filter { $0.value != .inherit }.mapValues { $0.rawValue }, forKey: Self.key)
+            }
+        }
+    }
+
+    public struct ATOKTripleDot: ConfigItem {
+        public enum Value: String, Codable, Sendable {
+            case unchanged, halfDots, ellipsis
+        }
+        public init() {}
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.atokTripleDot"
+        public var value: Value {
+            get { Value(rawValue: Config.string(forKey: Self.key) ?? "") ?? .unchanged }
+            nonmutating set { Config.set(newValue.rawValue, forKey: Self.key) }
+        }
+    }
+
     public struct ATOKPunctuation: ConfigItem {
         public enum Value: String, Codable, CaseIterable, Sendable {
             case legacy

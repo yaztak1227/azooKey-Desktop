@@ -163,3 +163,127 @@ private func pieces(_ character: String, context: ATOKSymbolContext, modifiers: 
     #expect(fresh.previewCandidate?.text == "切り抜き")
     #expect(try ATOKBackspaceLearning.storedPreferences(in: dir) == [.init(reading: "キリヌキ", text: "切抜")])
 }
+
+@Test func atokSlashUsesTheImmediateCharacterAndKeepsShortcuts() {
+    func slash(_ reading: String, committed: String = "") -> String {
+        let context = ATOKSymbolContext(width: .halfWidth, punctuation: .legacy,
+                                        readingBeforeCursor: reading, committedBeforeCursor: committed,
+                                        overrides: ["/": .contextual])
+        return pieces("/", context: context).inputString()
+    }
+    for text in ["", "日本語", "かな", "かな・・", "ABC ", "ABC\n"] {
+        #expect(slash(text) == "・")
+    }
+    for text in ["A", "４", "ａ", "2026/12", "https:", "https:/", "abc/"] {
+        #expect(slash(text) == "/")
+    }
+    #expect(slash("", committed: "A") == "/")
+    #expect(slash("日", committed: "A") == "・")
+    let context = ATOKSymbolContext(width: .halfWidth, punctuation: .legacy, overrides: ["/": .contextual, "?": .halfWidth])
+    #expect(pieces("/", context: context, modifiers: .shift).inputString() == "?")
+    #expect(pieces("/", context: context, modifiers: .option).inputString() == "／")
+    #expect(pieces("/", context: context, modifiers: [.option, .shift]).inputString() == "…")
+    #expect(pieces("/", context: context, language: .english).inputString() == "/")
+}
+
+@Test func atokSymbolOverridesAreIndependent() {
+    var context = ATOKSymbolContext(width: .halfWidth, punctuation: .halfWidth, learnedWidths: ["!": true],
+                                    overrides: ["/": .halfDot, ",": .japanese, ".": .fullWidth, "!": .learned, ":": .fullWidth])
+    #expect("/,.!:;?".map { pieces(String($0), context: context).inputString() }.joined() == "･、．！：;?")
+    context.overrides = ["/": .japanese]
+    #expect(pieces("/", context: context).inputString() == "・")
+    context.overrides = ["/": .fullWidth]
+    #expect(pieces("/", context: context).inputString() == "／")
+    context.overrides = [:]
+    #expect(pieces("/", context: context).inputString() == "/")
+}
+
+@MainActor
+@Test func atokTripleDotIsEditableAndKeepsRawSlashes() {
+    let manager = SegmentsManager(kanaKanjiConverter: .withDefaultDictionary(),
+                                  applicationDirectoryURL: FileManager.default.temporaryDirectory,
+                                  containerURL: nil, context: .init(useZenzai: false))
+    let style = InputStyle.mapped(id: .defaultRomanToKana)
+    func type(_ text: String, rule: Config.ATOKTripleDot.Value = .halfDots) {
+        for character in text {
+            let context = ATOKSymbolContext(width: .halfWidth, punctuation: .contextual,
+                                            readingBeforeCursor: manager.atokTextBeforeCursor(in: .composing),
+                                            overrides: ["/": .contextual])
+            manager.insertAtCursorPosition(pieces: pieces(String(character), context: context), inputStyle: style, atokTripleDot: rule)
+        }
+    }
+    type("a/")
+    #expect(manager.convertTarget == "あ・")
+    type("/")
+    #expect(manager.convertTarget == "あ・・")
+    type("/")
+    #expect(manager.convertTarget == "あ･･･")
+    manager.deleteBackwardFromCursorPosition()
+    #expect(manager.convertTarget == "あ・・")
+    type("/")
+    #expect(manager.convertTarget == "あ･･･")
+    manager.stopComposition()
+    type("///")
+    let state = manager.postConvert(.ten, from: .composing, inputStyle: style)
+    #expect(manager.getCurrentMarkedText(inputState: state).map(\.content).joined() == "///")
+    manager.stopComposition()
+    type("///", rule: .ellipsis)
+    #expect(manager.convertTarget == "…")
+    manager.stopComposition()
+    type("///", rule: .unchanged)
+    #expect(manager.convertTarget == "・・・")
+    manager.stopComposition()
+    type("12/31")
+    #expect(manager.convertTarget == "12/31")
+    manager.stopComposition()
+    manager.appendTemporaryEnglish("Api///")
+    #expect(manager.convertTarget == "Api///")
+}
+
+#if AZOOKEY_ISOLATED_TESTS && os(macOS)
+@MainActor
+@Test func isolatedATOKSessionCanConvertAndCommitWithoutInputSourceSwitching() throws {
+    #expect(Config.userDefaults === UserDefaults.standard)
+    let directory = AppGroup.memoryDirectoryURL()
+    #expect(directory.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let defaults = Config.userDefaults
+    let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+    var settings = previous
+    settings[Config.KeyOperationStyle.key] = "atok"
+    settings[Config.ATOKSymbolOverrides.key] = ["/": "contextual", "?": "halfWidth"]
+    settings[Config.ATOKTripleDot.key] = "halfDots"
+    defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+    let manager = SegmentsManager(kanaKanjiConverter: .withDefaultDictionary(),
+                                  applicationDirectoryURL: directory, containerURL: nil, context: .init(useZenzai: false))
+    let style = InputStyle.mapped(id: .defaultRomanToKana)
+    func type(_ text: String) {
+        for ch in text {
+            let ctx = ATOKSymbolContext(width: .halfWidth, punctuation: .contextual,
+                                        readingBeforeCursor: manager.atokTextBeforeCursor(in: .composing),
+                                        overrides: Config.ATOKSymbolOverrides().value)
+            manager.insertAtCursorPosition(pieces: pieces(String(ch), context: ctx), inputStyle: style,
+                                           atokTripleDot: Config.ATOKTripleDot().value)
+        }
+    }
+    type("kanji")
+    #expect(manager.convertTarget == "かんじ")
+    let space = KeyEventCore(modifierFlags: [], characters: " ", charactersIgnoringModifiers: " ", keyCode: 49)
+    let action = UserAction.getUserAction(eventCore: space, inputLanguage: .japanese, keyOperationStyle: .atok)
+    let (command, _) = InputState.composing.event(eventCore: space, userAction: action, inputLanguage: .japanese,
+                                                  liveConversionEnabled: false, enableDebugWindow: false,
+                                                  enableSuggestion: false, keyOperationStyle: .atok)
+    guard case .enterFirstCandidatePreviewMode = command else {
+        Issue.record("Spaceで変換が開始されません")
+        return
+    }
+    manager.insertCompositionSeparator(inputStyle: style, skipUpdate: false)
+    manager.beginATOKClauses()
+    let preview = manager.getCurrentMarkedText(inputState: .previewing).map(\.content).joined()
+    #expect(preview.contains(where: ATOKReconversion.isKanji))
+    manager.stopComposition()
+    type("kana///")
+    #expect(manager.commitMarkedText(inputState: .composing, learn: false) == "かな･･･")
+}
+#endif

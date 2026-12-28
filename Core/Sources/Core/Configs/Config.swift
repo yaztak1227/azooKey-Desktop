@@ -3,7 +3,7 @@ import Foundation
 /// namespace for `Config`
 public enum Config {
     nonisolated(unsafe) public static let userDefaults: UserDefaults = {
-        #if os(macOS)
+        #if os(macOS) && !AZOOKEY_ISOLATED_TESTS
         UserDefaults(suiteName: AppGroup.azooKeyMacIdentifier) ?? .standard
         #else
         .standard

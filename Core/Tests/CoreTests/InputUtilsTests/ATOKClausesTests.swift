@@ -264,3 +264,61 @@ private func select(_ text: String, in manager: SegmentsManager) throws {
                .init(word: "ます", ruby: "マス", cid: 491, mid: 501, value: 0)])
     #expect(ATOKClauses.split(candidate, reading: "かいぜんします").count == 1)
 }
+
+@MainActor
+@Test(arguments: ["・・", "･･･", "・・・・", "･･･・･"])
+func atokMiddleDotsConvertAsOneClause(_ reading: String) throws {
+    let manager = preview(reading)
+    #expect(!manager.moveClause(1))
+    let full = String(repeating: "・", count: reading.count)
+    let half = String(repeating: "･", count: reading.count)
+    try select(full, in: manager)
+    #expect(marked(manager, .selecting) == full)
+    try select(half, in: manager)
+    #expect(marked(manager, .selecting) == half)
+    #expect(manager.commitMarkedText(inputState: .selecting, learn: false) == half)
+}
+
+@MainActor
+@Test func atokMiddleDotsDoNotConsumeAdjacentWords() throws {
+    let manager = preview("まえ･･･あと・・")
+    #expect(manager.moveClause(1))
+    #expect(manager.previewCandidate?.text == "･･･")
+    try select("・・・", in: manager)
+    #expect(manager.moveClause(1))
+    #expect(manager.moveClause(1))
+    #expect(manager.previewCandidate?.text == "・・")
+    try select("･･", in: manager)
+    let result = marked(manager, .selecting)
+    #expect(result.contains("・・・"))
+    #expect(result.hasSuffix("･･"))
+    #expect(manager.commitMarkedText(inputState: .selecting, learn: false) == result)
+}
+
+@MainActor
+@Test func atokSlashKeysOfferWholeWidthsOnlyDuringConversion() throws {
+    let manager = SegmentsManager(kanaKanjiConverter: .withDefaultDictionary(),
+                                  applicationDirectoryURL: FileManager.default.temporaryDirectory,
+                                  containerURL: nil, context: .init(useZenzai: false))
+    let style = InputStyle.mapped(id: .defaultRomanToKana)
+    for _ in 0..<3 {
+        manager.insertAtCursorPosition(pieces: [.key(intention: "・", input: "/", modifiers: [])],
+                                       inputStyle: style, atokTripleDot: .halfDots)
+    }
+    #expect(manager.convertTarget == "･･･")
+    manager.insertCompositionSeparator(inputStyle: style)
+    manager.beginATOKClauses()
+    manager.enterCandidateSelection(from: .previewing, inputStyle: style, atok: true)
+    guard case .selecting(let candidates, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+        Issue.record("中点の候補がありません")
+        return
+    }
+    #expect(candidates.map(\.text) == ["･･･", "・・・"])
+    manager.requestSelectingNextCandidate()
+    #expect(marked(manager, .selecting) == "・・・")
+    let state = manager.postConvert(.ten, from: .selecting, inputStyle: style)
+    #expect(marked(manager, state) == "･･･")
+    let full = manager.postConvert(.nine, from: state, inputStyle: style)
+    #expect(marked(manager, full) == "・・・")
+    #expect(manager.commitMarkedText(inputState: full, learn: false) == "・・・")
+}

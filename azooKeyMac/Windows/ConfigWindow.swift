@@ -28,6 +28,7 @@ struct ConfigWindow: View {
     @ConfigState private var inferenceLimit = Config.ZenzaiInferenceLimit()
     @ConfigState private var debugWindow = Config.DebugWindow()
     @ConfigState private var atokPrediction = Config.ATOKPrediction()
+    @State private var showingSymbolSettings = false
     @ConfigState private var atokSymbolWidth = Config.ATOKSymbolWidth()
     @ConfigState private var atokLetterWidth = Config.ATOKLetterWidth()
     @ConfigState private var atokDigitWidth = Config.ATOKDigitWidth()
@@ -648,6 +649,10 @@ struct ConfigWindow: View {
                         Text("文脈で自動").tag(Config.ATOKPunctuation.Value.contextual)
                         Text("半角に固定").tag(Config.ATOKPunctuation.Value.halfWidth)
                         Text("日本語に固定").tag(Config.ATOKPunctuation.Value.japanese)
+                    }
+                    LabeledContent("記号ごとの入力設定") {
+                        Button("中点・スラッシュ・記号の詳細…") { showingSymbolSettings = true }
+                            .sheet(isPresented: $showingSymbolSettings) { ATOKSymbolSettings() }
                     }
                     Toggle("「->」を「→」に変換", isOn: $atokArrowConversion)
                     Toggle("学習した表記を優先", isOn: $atokPreferLearnedSpelling)

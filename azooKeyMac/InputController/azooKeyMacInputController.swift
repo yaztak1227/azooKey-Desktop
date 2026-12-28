@@ -505,11 +505,24 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         guard let logical, logical == "¥" || (logical.isASCII && !logical.isLetter && !logical.isNumber) else { return nil }
         let punctuation = Config.ATOKPunctuation().value
         let reading = segmentsManager.atokTextBeforeCursor(in: inputState)
-        let needsCommittedText = punctuation == .contextual && reading.isEmpty && (logical == "," || logical == ".")
+        let overrides = Config.ATOKSymbolOverrides().value
+        let rule = overrides[String(logical)] ?? .inherit
+        let needsCommittedText = reading.isEmpty && (rule == .contextual ||
+            (rule == .inherit && punctuation == .contextual && (logical == "," || logical == ".")))
         let width = Config.ATOKSymbolWidth().value
         return .init(width: width, punctuation: punctuation, readingBeforeCursor: reading,
                      committedBeforeCursor: needsCommittedText ? segmentsManager.getCleanLeftSideContext(maxCount: 24) ?? "" : "",
-                     learnedWidths: width == .learned ? segmentsManager.learnedATOKSymbolWidths : [:])
+                     learnedWidths: width == .learned || rule == .learned ? segmentsManager.learnedATOKSymbolWidths : [:],
+                     overrides: overrides)
+    }
+
+    @MainActor
+    private func insertInputPieces(_ pieces: [InputPiece], inputStyle: InputStyle) {
+        let atok = inputLanguage == .japanese && Config.KeyOperationStyle().value == .atok
+        let middleDot = atok && pieces.inputString() == "・"
+        segmentsManager.insertAtCursorPosition(pieces: pieces, inputStyle: inputStyle,
+                                               atokArrow: atok && Config.ATOKArrowConversion().value, atokDigits: atok,
+                                               atokTripleDot: middleDot ? Config.ATOKTripleDot().value : .unchanged)
     }
 
     private var inputStyle: InputStyle {
@@ -600,9 +613,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         case .appendPieceToMarkedText(let pieces):
             // 英語モードの場合は.directでローマ字変換せずそのまま入力
             let inputStyle: InputStyle = self.inputLanguage == .english ? .direct : self.inputStyle
-            let atok = inputLanguage == .japanese && Config.KeyOperationStyle().value == .atok
-            self.segmentsManager.insertAtCursorPosition(pieces: pieces, inputStyle: inputStyle,
-                                                        atokArrow: atok && Config.ATOKArrowConversion().value, atokDigits: atok)
+            insertInputPieces(pieces, inputStyle: inputStyle)
         case .insertWithoutMarkedText(let string):
             self.insertTextToClient(string, client: client)
         case .editSegment(let count):
@@ -622,8 +633,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             self.insertTextToClient(text, client: client)
             // 英語モードの場合は.directでローマ字変換せずそのまま入力
             let inputStyle: InputStyle = self.inputLanguage == .english ? .direct : self.inputStyle
-            self.segmentsManager.insertAtCursorPosition(pieces: pieces, inputStyle: inputStyle,
-                                                        atokDigits: inputLanguage == .japanese && Config.KeyOperationStyle().value == .atok)
+            insertInputPieces(pieces, inputStyle: inputStyle)
         case .submitSelectedCandidate:
             self.submitSelectedCandidate()
         case .removeLastMarkedText:

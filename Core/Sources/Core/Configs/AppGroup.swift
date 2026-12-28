@@ -5,8 +5,12 @@ public enum AppGroup {
 
     #if os(macOS)
     public static func containerURL(fileManager: FileManager = .default) -> URL? {
+        #if AZOOKEY_ISOLATED_TESTS
+        fileManager.temporaryDirectory.appendingPathComponent("azooKeyTests-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        #else
         fileManager.containerURL(forSecurityApplicationGroupIdentifier: Self.azooKeyMacIdentifier)
             ?? Self.containerURL(homeDirectoryURL: fileManager.homeDirectoryForCurrentUser)
+        #endif
     }
 
     /// App Group APIが利用できない環境で参照する共有コンテナのURLを組み立てる。

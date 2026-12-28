@@ -7,6 +7,13 @@ struct ATOKClauses {
         let reading: String
         var choice: Candidate
         var spellingVariant: ATOKBackspaceLearning.Entry?
+        var isMiddleDotRun: Bool {
+            reading.count >= 2 && reading.allSatisfy { $0 == "・" || $0 == "･" }
+        }
+
+        func middleDots(fullWidth: Bool) -> String {
+            String(repeating: fullWidth ? "・" : "･", count: reading.count)
+        }
         var spellings: [String] { [choice.text, reading.toHiragana(), reading.toKatakana()] }
     }
 
@@ -20,6 +27,25 @@ struct ATOKClauses {
     var start: Int { parts.prefix(focus).reduce(0) { $0 + $1.reading.count } }
     var prefix: String { parts.prefix(focus).map(\.choice.text).joined() }
     var suffix: String { parts.dropFirst(focus + 1).map(\.choice.text).joined() }
+
+    /// 連続する中点には辞書の一文字単位の区切りを適用しない。
+    static func separatingMiddleDots(in reading: String, splitText: (String) -> [Part]) -> [Part]? {
+        guard reading.contains("・") || reading.contains("･") else { return nil }
+        let runs = reading.ranges(of: /[・･]{2,}/)
+        guard !runs.isEmpty else { return nil }
+        var parts: [Part] = []
+        var start = reading.startIndex
+        for range in runs {
+            if start < range.lowerBound {
+                parts += splitText(String(reading[start..<range.lowerBound]))
+            }
+            let dots = String(reading[range])
+            parts.append(Part(reading: dots, choice: verbatim(dots, reading: dots)))
+            start = range.upperBound
+        }
+        if start < reading.endIndex { parts += splitText(String(reading[start...])) }
+        return parts
+    }
 
     static func verbatim(_ text: String, reading: String) -> Candidate {
         Candidate(text: text, value: 0, composingCount: .surfaceCount(reading.count),
