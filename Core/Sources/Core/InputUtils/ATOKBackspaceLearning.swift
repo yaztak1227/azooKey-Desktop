@@ -44,13 +44,25 @@ public enum ATOKBackspaceLearning {
                 position = cursor
             }
             let removed = text[position]
-            guard ATOKReconversion.isKana(removed) else { return nil }
+            guard ATOKReconversion.isKana(removed) || "・･ 　".contains(removed) else { return nil }
             var edit = self
             edit.text.remove(at: position)
             guard !edit.text.isEmpty else { return nil }
             let removedLength = String(removed).utf16.count
             edit.documentLength -= removedLength
             edit.expectedCaret = direction == .backward ? selection.location - removedLength : selection.location
+            return edit
+        }
+
+        public func inserting(_ inserted: String, selection: NSRange) -> Self? {
+            guard let cursor = caretIndex(selection), !inserted.isEmpty, inserted.count <= 8,
+                  inserted.allSatisfy({ ATOKReconversion.isKana($0) || "・･ 　".contains($0) }),
+                  text.utf16.count + inserted.utf16.count <= ATOKReconversion.limit,
+                  documentLength < NSNotFound - inserted.utf16.count else { return nil }
+            var edit = self
+            edit.text.insert(contentsOf: inserted, at: cursor)
+            edit.documentLength += inserted.utf16.count
+            edit.expectedCaret = selection.location + inserted.utf16.count
             return edit
         }
 
@@ -169,6 +181,13 @@ public enum ATOKBackspaceLearning {
     }
 
     static func spellingVariant(_ choice: Candidate, of reference: Candidate, reading: String) -> Entry? {
+        func normalized(_ ruby: String) -> String { ruby.filter { !"・･".contains($0) }.toKatakana() }
+        let ruby = normalized(reading)
+        if choice.data.map(\.word).joined() == choice.text, reference.data.map(\.word).joined() == reference.text,
+           normalized(choice.data.map(\.ruby).joined()) == ruby, normalized(reference.data.map(\.ruby).joined()) == ruby,
+           let entry = specialSpelling(from: reference.text, to: choice.text, reading: ruby) {
+            return entry
+        }
         guard choice.isLearningTarget, choice.text.count != reference.text.count,
               ATOKClauses.isAligned(choice, with: reading), ATOKClauses.isAligned(reference, with: reading),
               !reading.isEmpty, reading.allSatisfy(ATOKReconversion.isKana) else { return nil }
@@ -187,6 +206,25 @@ public enum ATOKBackspaceLearning {
         }
         guard remaining.isEmpty else { return nil }
         return Entry(reading: reading.toKatakana(), text: choice.text)
+    }
+
+    static func specialSpelling(from before: String, to after: String, reading: String) -> Entry? {
+        let ruby = reading.toKatakana()
+        guard before != after, (2...32).contains(ruby.count), ruby.allSatisfy(ATOKReconversion.isKana) else { return nil }
+        let dots = "・･"
+        if ruby.count >= 5, before.filter({ !dots.contains($0) }) == ruby, after.filter({ !dots.contains($0) }) == ruby,
+           before.split(whereSeparator: { dots.contains($0) }).allSatisfy({ $0.count >= 2 }),
+           after.split(whereSeparator: { dots.contains($0) }).allSatisfy({ $0.count >= 2 }),
+           [before, after].allSatisfy({ $0.first.map { !dots.contains($0) } == true && $0.last.map { !dots.contains($0) } == true }),
+           before.filter({ dots.contains($0) }).count <= 2, after.filter({ dots.contains($0) }).count <= 2 {
+            return Entry(reading: ruby, text: after)
+        }
+        guard before.dropFirst() == after.dropFirst(), !before.dropFirst().isEmpty,
+              before.dropFirst().allSatisfy({ ATOKReconversion.isKanji($0) || ATOKReconversion.isKana($0) }),
+              let prefix = ["オ": "お", "ゴ": "ご"][String(ruby.prefix(1))],
+              let first = before.first, let changed = after.first,
+              Set([String(first), String(changed)]) == ["御", prefix] else { return nil }
+        return Entry(reading: ruby, text: after)
     }
 
     private static let maxPreferences = 128
@@ -229,6 +267,7 @@ public enum ATOKBackspaceLearning {
     @MainActor
     public static func resetPreferences(in directory: URL) throws {
         try ATOKSymbolWidthLearning.reset(in: directory)
+        try ATOKCorrectionLearning.reset(in: directory)
         let url = preferencesURL(in: directory)
         do {
             try FileManager.default.removeItem(at: url)

@@ -55,7 +55,9 @@ public enum ATOKReconversion {
 
     /// かなは原文を維持する。漢字だけを含む語や送り仮名付きの語は macOS の日本語辞書で読む。
     static func reading(for text: String) -> String? {
-        guard text.utf16.count <= limit, isJapaneseText(text) else { return nil }
+        guard text.utf16.count <= limit, text.contains(where: { isKanji($0) || isKana($0) }),
+              text.allSatisfy({ isKanji($0) || isKana($0) || "、。！？・･ 　".contains($0)
+                  || ATOKAlphanumeric.kind(of: $0) != nil }) else { return nil }
         guard text.contains(where: isKanji) else { return text.toHiragana() }
         #if os(macOS)
         let tokenizer = tokenizer(text)

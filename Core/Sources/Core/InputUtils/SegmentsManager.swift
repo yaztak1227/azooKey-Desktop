@@ -58,6 +58,17 @@ public final class SegmentsManager {
     private var composingText: ComposingText = ComposingText()
     private var conversionStartComposingText: ComposingText?
     private var clauses: ATOKClauses?
+    private var atokReopened: (text: String, context: ATOKCorrectionLearning.Context?)?
+    private var atokReadingBeforeCorrection: String?
+    private var pendingATOKLearning: (Candidate, [ATOKLearningAction])?
+    private var lastATOKFormEdit: (UUID, ATOKCorrectionLearning.Rule)?
+
+    private enum ATOKLearningAction {
+        case spelling(ATOKBackspaceLearning.Entry)
+        case rule(ATOKCorrectionLearning.Rule)
+        case widths([String: Bool])
+        case clearDifferent(Candidate)
+    }
     private var temporaryEnglishStart: Int?
     public var isTypingEnglish: Bool { self.temporaryEnglishStart != nil }
 
@@ -329,6 +340,8 @@ public final class SegmentsManager {
 
     @MainActor
     public func resetLearningData() {
+        pendingATOKLearning = nil
+        lastATOKFormEdit = nil
         do {
             try ATOKBackspaceLearning.resetPreferences(in: self.azooKeyMemoryDir)
         } catch {
@@ -339,6 +352,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func deactivate(flushLearningData: Bool = true) {
+        flushPendingATOKLearning()
         // 入力セッションはウィンドウを切り替えても存続するため、未確定入力を保持する。
         if flushLearningData {
             self.withConverter { $0.commitUpdateLearningData() }
@@ -348,6 +362,8 @@ public final class SegmentsManager {
     @MainActor
     /// この入力を打ち切る
     public func stopComposition() {
+        atokReopened = nil
+        atokReadingBeforeCorrection = nil
         self.temporaryEnglishStart = nil
         self.postConversion = nil
         self.cancelTypoPreparation()
@@ -557,6 +573,10 @@ public final class SegmentsManager {
     @MainActor
     public func cancelConversion() {
         self.postConversion = nil
+        if Config.KeyOperationStyle().value == .atok, Config.Learning().value == .inputAndOutput,
+           atokReopened == nil, let previewCandidate, previewCandidate.isLearningTarget, !isSelectingPrediction {
+            atokReadingBeforeCorrection = ATOKCorrectionLearning.isNameLike(previewCandidate) ? nil : self.convertTarget
+        }
         guard let original = self.conversionStartComposingText else {
             self.requestSetCandidateWindowState(visible: false)
             self.requestResettingSelection()
@@ -711,6 +731,20 @@ public final class SegmentsManager {
         if let selectedCandidate {
             do {
                 try ATOKBackspaceLearning.forget(selectedCandidate, in: self.azooKeyMemoryDir)
+                let ruby = (clauses?.current.reading ?? convertTarget).toKatakana()
+                let following = (clauses?.suffix ?? "") + (getCleanRightSideContext(maxCount: 12) ?? "")
+                let scope = ATOKCorrectionLearning.Context.forClause(selectedCandidate.text, following: following)
+                let number = ATOKCorrectionLearning.NumberForm.parse(selectedCandidate.text)
+                let spacing = ATOKCorrectionLearning.spacing(selectedCandidate.text)
+                try ATOKCorrectionLearning.forget(in: self.azooKeyMemoryDir) { rule in
+                    switch rule {
+                    case .contextual(ruby, let context, selectedCandidate.text): context == scope
+                    case .number(let use, let style): use == number?.use && style == number?.style
+                    case .boundary(let direction, let separated): direction == spacing?.0 && separated == spacing?.1
+                    case .reading(ruby, selectedCandidate.text): true
+                    default: false
+                    }
+                }
             } catch {
                 self.appendDebugMessage("確定後の削除による優先候補を解除できませんでした")
             }
@@ -928,6 +962,28 @@ public final class SegmentsManager {
             result.mainResults = Self.prioritizingATOKBackspace(entry, in: result.mainResults, count: count)
             result.firstClauseResults = Self.prioritizingATOKBackspace(entry, in: result.firstClauseResults, count: count)
         }
+        if atok, !limited {
+            if let before = atokReadingBeforeCorrection,
+               case .reading(_, let corrected)? = ATOKCorrectionLearning.readingCorrection(from: before, to: target.convertTarget),
+               var word = dictionaryClauses(corrected).first(where: {
+                   $0.text == corrected && ATOKClauses.isAligned($0, with: corrected) && !ATOKCorrectionLearning.isNameLike($0)
+               }) {
+                word.composingCount = .inputCount(target.input.count)
+                result.mainResults.removeAll { $0.text == word.text }
+                result.firstClauseResults.removeAll { $0.text == word.text }
+                result.mainResults.insert(word, at: 0)
+                result.firstClauseResults.insert(word, at: 0)
+            }
+            if let choice = applyATOKCorrectionRules(to: &result.mainResults, reading: target.convertTarget,
+                                                     inputCount: target.input.count, following: rightSideContext ?? "") {
+                result.firstClauseResults.removeAll { $0.text == choice.text }
+                result.firstClauseResults.insert(choice, at: 0)
+            }
+            if let corrected = atokCorrectedReading(for: target.convertTarget),
+               let hint = result.mainResults.first(where: { $0.text == corrected && !$0.isLearningTarget }) {
+                result.firstClauseResults.append(hint)
+            }
+        }
         self.rawCandidates = result
         if predict {
             self.atokPredictions = Self.predictions(for: self.convertTarget, from: result.predictionResults)
@@ -1000,8 +1056,8 @@ public final class SegmentsManager {
     }
 
     /// - note: 画面更新との整合性を保つため、この関数の実行前に左文脈を取得し、これを引数として与える
-    @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String) {
-        self.recordCandidateCommit(candidate)
+    @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String, deferATOKLearning: Bool = false) {
+        self.recordCandidateCommit(candidate, deferATOKLearning: deferATOKLearning)
         self.postConversion = nil
         self.temporaryEnglishStart = nil
         self.composingText.prefixComplete(composingCount: candidate.composingCount)
@@ -1030,27 +1086,101 @@ public final class SegmentsManager {
         }
     }
 
-    @MainActor private func recordCandidateCommit(_ candidate: Candidate) {
+    @MainActor private func recordCandidateCommit(_ candidate: Candidate, deferATOKLearning: Bool = false) {
+        flushPendingATOKLearning()
+        var actions: [ATOKLearningAction] = []
         if Config.KeyOperationStyle().value == .atok, Config.Learning().value == .inputAndOutput {
-            do {
-                if let postConversion {
-                    try ATOKSymbolWidthLearning.record(postConversion.symbolWidths, in: self.azooKeyMemoryDir)
-                } else if candidate.isLearningTarget, Config.ATOKPreferLearnedSpelling().value {
-                    try ATOKBackspaceLearning.forget(candidate, in: self.azooKeyMemoryDir, whenDifferent: true)
-                    try rememberATOKSpellingVariants(in: candidate)
-                }
-            } catch {
-                self.appendDebugMessage("ATOK風の入力表記を学習できませんでした")
+            if let postConversion {
+                actions.append(.widths(postConversion.symbolWidths))
+            } else if Config.ATOKPreferLearnedSpelling().value {
+                actions = atokLearningActions(for: candidate)
             }
         }
-        self.withConverter {
-            $0.setCompletedData(candidate)
-            $0.updateLearningData(candidate)
+        self.withConverter { $0.setCompletedData(candidate) }
+        if deferATOKLearning, Config.KeyOperationStyle().value == .atok, Config.Learning().value == .inputAndOutput {
+            pendingATOKLearning = (candidate, actions)
+        } else {
+            applyATOKLearning(candidate, actions: actions)
         }
     }
 
-    @MainActor private func rememberATOKSpellingVariants(in committed: Candidate) throws {
-        guard !isSelectingPrediction else { return }
+    @MainActor public func flushPendingATOKLearning() {
+        guard let (candidate, actions) = pendingATOKLearning else { return }
+        pendingATOKLearning = nil
+        guard Config.Learning().value == .inputAndOutput else { return }
+        applyATOKLearning(candidate, actions: actions)
+    }
+
+    @MainActor private func applyATOKLearning(_ candidate: Candidate, actions: [ATOKLearningAction]) {
+        do {
+            for action in actions {
+                switch action {
+                case .spelling(let entry): try ATOKBackspaceLearning.prefer(entry, in: self.azooKeyMemoryDir)
+                case .rule(let rule): try ATOKCorrectionLearning.record(rule, in: self.azooKeyMemoryDir)
+                case .widths(let widths): try ATOKSymbolWidthLearning.record(widths, in: self.azooKeyMemoryDir)
+                case .clearDifferent(let candidate): try ATOKBackspaceLearning.forget(candidate, in: self.azooKeyMemoryDir, whenDifferent: true)
+                }
+            }
+        } catch {
+            self.appendDebugMessage("ATOK風の入力表記を学習できませんでした")
+        }
+        let scoped = actions.contains {
+            switch $0 {
+            case .rule(.contextual), .rule(.boundary), .rule(.number): true
+            default: false
+            }
+        }
+        if !scoped { self.withConverter { $0.updateLearningData(candidate) } }
+    }
+
+    @MainActor private func atokLearningActions(for candidate: Candidate) -> [ATOKLearningAction] {
+        guard !isSelectingPrediction else { return [] }
+        let following = manuallySelectedCandidate ? getCleanRightSideContext(maxCount: 12) ?? "" : ""
+        let scope = atokReopened?.context ?? (manuallySelectedCandidate
+            ? ATOKCorrectionLearning.Context.forClause(candidate.text, following: following) : nil)
+        var actions: [ATOKLearningAction] = scope == nil && candidate.isLearningTarget ? [.clearDifferent(candidate)] : []
+        let baseline = atokReopened?.text ?? clauses?.original?.text ?? rawCandidates?.mainResults.first?.text
+        if let baseline, (manuallySelectedCandidate || atokReopened != nil), baseline != candidate.text {
+            if Config.ATOKDigitWidth().value == .learned,
+               let rule = ATOKCorrectionLearning.numberCorrection(from: baseline, to: candidate.text) { actions.append(.rule(rule)) }
+            if Config.ATOKSpaceWidth().value == .learned,
+               let rule = ATOKCorrectionLearning.spacingCorrection(from: baseline, to: candidate.text) { actions.append(.rule(rule)) }
+            let reading = candidate.data.map(\.ruby).joined().toKatakana()
+            if candidate.isLearningTarget, candidate.data.map(\.word).joined() == candidate.text, reading == convertTarget.toKatakana(),
+               (2...24).contains(reading.count), reading.allSatisfy(ATOKReconversion.isKana),
+               baseline.allSatisfy({ ATOKReconversion.isKana($0) || ATOKReconversion.isKanji($0) }),
+               candidate.text.allSatisfy({ ATOKReconversion.isKana($0) || ATOKReconversion.isKanji($0) }),
+               candidate.data.allSatisfy({ ![CIDData.人名姓.cid, CIDData.人名名.cid, CIDData.人名一般.cid].contains($0.lcid)
+                   && !$0.metadata.contains(.isFromUserDictionary) }) {
+                if let scope {
+                    actions.append(.rule(.contextual(reading, scope, candidate.text)))
+                } else if atokReopened != nil {
+                    actions.append(.spelling(.init(reading: reading, text: candidate.text)))
+                }
+            }
+        }
+        if manuallySelectedCandidate, let session = clauses, session.parts.count > 1, let chosen = selectedCandidate,
+           chosen.text != session.current.choice.text, chosen.isLearningTarget,
+           candidate.text.hasPrefix(session.prefix + chosen.text),
+           ATOKClauses.isAligned(chosen, with: session.current.reading),
+           chosen.text.allSatisfy({ ATOKReconversion.isKana($0) || ATOKReconversion.isKanji($0) }),
+           chosen.data.allSatisfy({ ![CIDData.人名姓.cid, CIDData.人名名.cid, CIDData.人名一般.cid].contains($0.lcid)
+               && !$0.metadata.contains(.isFromUserDictionary) }),
+           let partScope = ATOKCorrectionLearning.Context.forClause(chosen.text, following: session.suffix + following) {
+            actions.append(.rule(.contextual(session.current.reading.toKatakana(), partScope, chosen.text)))
+        }
+        if let before = atokReadingBeforeCorrection, ATOKClauses.isAligned(candidate, with: convertTarget),
+           candidate.text.allSatisfy({ ("ァ"..."ヺ").contains($0) || $0 == "ー" }),
+           let rule = ATOKCorrectionLearning.readingCorrection(from: before, to: convertTarget),
+           !ATOKCorrectionLearning.isNameLike(candidate) {
+            actions.append(.rule(rule))
+        }
+        if scope == nil, candidate.isLearningTarget { actions += atokSpellingVariants(in: candidate).map { .spelling($0) } }
+        return actions
+    }
+
+    private func atokSpellingVariants(in committed: Candidate) -> [ATOKBackspaceLearning.Entry] {
+        var entries: [ATOKBackspaceLearning.Entry] = []
         if let session = clauses {
             var remaining = committed.text[...]
             for (index, part) in session.parts.enumerated() {
@@ -1062,13 +1192,14 @@ public final class SegmentsManager {
                     manuallySelectedCandidate ? ATOKBackspaceLearning.spellingVariant($0, of: part.choice, reading: part.reading) : nil
                 }
                 if let entry = explicit ?? part.spellingVariant, entry.text == choice.text {
-                    try ATOKBackspaceLearning.prefer(entry, in: self.azooKeyMemoryDir)
+                    entries.append(entry)
                 }
             }
-        } else if manuallySelectedCandidate, let reference = previewCandidate,
+        } else if manuallySelectedCandidate, let reference = rawCandidates?.mainResults.first,
                   let entry = ATOKBackspaceLearning.spellingVariant(committed, of: reference, reading: convertTarget) {
-            try ATOKBackspaceLearning.prefer(entry, in: self.azooKeyMemoryDir)
+            entries.append(entry)
         }
+        return entries
     }
 
     public enum CandidateWindow: Sendable {
@@ -1328,11 +1459,11 @@ public final class SegmentsManager {
     }
 
     @MainActor
-    public func commitMarkedText(inputState: InputState, learn: Bool = true) -> String {
+    public func commitMarkedText(inputState: InputState, learn: Bool = true, deferATOKLearning: Bool = false) -> String {
         let markedText = self.getCurrentMarkedText(inputState: inputState)
         let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
         if learn, let candidate = candidateToCommit(in: inputState, text: text), text.hasPrefix(candidate.text) {
-            self.recordCandidateCommit(candidate)
+            self.recordCandidateCommit(candidate, deferATOKLearning: deferATOKLearning)
         }
         self.stopComposition()
         return text
@@ -1697,6 +1828,7 @@ extension SegmentsManager {
     public struct ATOKCommit {
         public let text: String
         public var canLearnBackspace: Bool { correctionSource != nil }
+        fileprivate let id = UUID()
         fileprivate let input: ComposingText
         fileprivate let original: ComposingText
         fileprivate let style: InputStyle
@@ -1725,21 +1857,38 @@ extension SegmentsManager {
             ? candidate ?? candidateToCommit(in: state, text: text) : nil
         let correctionSource: Candidate? = learningCandidate.flatMap {
             guard $0.isLearningTarget, $0.text == text, ATOKClauses.isAligned($0, with: convertTarget),
-                  text.contains(where: ATOKReconversion.isKanji), text.contains(where: ATOKReconversion.isKana) else { return nil }
+                  text.contains(where: { ATOKReconversion.isKanji($0) || ATOKReconversion.isKana($0) }) else { return nil }
             return $0
         }
+        let canEditForm = learn && Config.Learning().value == .inputAndOutput
+            && (ATOKCorrectionLearning.spacing(text) != nil || ATOKCorrectionLearning.NumberForm.parse(text) != nil)
         return ATOKCommit(text: text, input: composingText, original: conversionStartComposingText ?? composingText,
                           style: lastInputStyle, session: session, englishStart: temporaryEnglishStart,
-                          correctionSource: correctionSource)
+                          correctionSource: correctionSource ?? (canEditForm ? ATOKClauses.verbatim(text, reading: convertTarget) : nil))
     }
 
     @discardableResult
     @MainActor
     public func learnATOKBackspace(_ commit: ATOKCommit, keeping text: String) -> Bool {
-        guard Config.Learning().value == .inputAndOutput, isEmpty,
-              let source = commit.correctionSource,
-              let entry = ATOKBackspaceLearning.correction(of: source, keeping: text) else { return false }
+        guard Config.Learning().value == .inputAndOutput, isEmpty, let source = commit.correctionSource else { return false }
         do {
+            if let rule = (Config.ATOKSpaceWidth().value == .learned ? ATOKCorrectionLearning.spacingCorrection(from: commit.text, to: text) : nil)
+                ?? (Config.ATOKDigitWidth().value == .learned ? ATOKCorrectionLearning.numberCorrection(from: commit.text, to: text) : nil) {
+                if let (id, previous) = lastATOKFormEdit, id == commit.id, previous == rule { return false }
+                try ATOKCorrectionLearning.record(rule, in: self.azooKeyMemoryDir)
+                lastATOKFormEdit = (commit.id, rule)
+                return true
+            }
+            let reading = source.data.map(\.ruby).joined().toKatakana()
+            let corrected = ATOKBackspaceLearning.Entry(reading: reading, text: text).candidate(composingCount: .surfaceCount(reading.count))
+            let insertedKana = text.filter(ATOKReconversion.isKana).toKatakana()
+            var available = reading[...]
+            for kana in insertedKana {
+                guard let index = available.firstIndex(of: kana) else { return false }
+                available = available[available.index(after: index)...]
+            }
+            guard let entry = ATOKBackspaceLearning.correction(of: source, keeping: text)
+                ?? ATOKBackspaceLearning.spellingVariant(corrected, of: source, reading: reading) else { return false }
             try ATOKBackspaceLearning.prefer(entry, in: self.azooKeyMemoryDir)
             let converter = self.kanaKanjiConverter
             let session = converter.createSession()
@@ -1757,7 +1906,11 @@ extension SegmentsManager {
     @MainActor private func preferredATOKBackspaceEntry(for reading: String) -> ATOKBackspaceLearning.Entry? {
         guard Config.Learning().value != .nothing, Config.ATOKPreferLearnedSpelling().value, !reading.isEmpty else { return nil }
         let key = reading.toKatakana()
-        return try? ATOKBackspaceLearning.preferences(in: self.azooKeyMemoryDir).first { $0.reading == key }
+        return try? ATOKBackspaceLearning.preferences(in: self.azooKeyMemoryDir).first {
+            guard $0.reading == key else { return false }
+            let fixedDot = Config.ATOKSymbolOverrides().value["/"]
+            return !(fixedDot == .halfDot && $0.text.contains("・")) && !(fixedDot == .japanese && $0.text.contains("･"))
+        }
     }
 
     private static func prioritizingATOKBackspace(_ entry: ATOKBackspaceLearning.Entry,
@@ -1770,6 +1923,8 @@ extension SegmentsManager {
     @MainActor
     public func restoreATOKCommit(_ commit: ATOKCommit, showChoices: Bool) -> InputState {
         stopComposition()
+        pendingATOKLearning = nil
+        atokReopened = (commit.text, showChoices ? ATOKCorrectionLearning.Context.classify(getCleanRightSideContext(maxCount: 12) ?? "") : nil)
         composingText = commit.input
         lastInputStyle = commit.style
         temporaryEnglishStart = commit.englishStart
@@ -1790,16 +1945,82 @@ extension SegmentsManager {
     @MainActor
     public func reconvertATOK(_ text: String) -> Bool {
         guard isEmpty, let reading = ATOKReconversion.reading(for: text) else { return false }
+        atokReopened = (text, ATOKCorrectionLearning.Context.classify(getCleanRightSideContext(maxCount: 12) ?? ""))
         let references = dictionaryClauses(reading)
         let matching = references.first { $0.text == text && ATOKClauses.isAligned($0, with: reading) }
         let choice = matching ?? ATOKClauses.verbatim(text, reading: reading)
-        let parts = ATOKClauses.restoringBoundaries(of: choice, reading: reading, alternatives: references,
-                                                    isUnsegmentedText: matching == nil)
+        let parts: [ATOKClauses.Part]
+        if ATOKCorrectionLearning.NumberForm.parse(text) != nil || ATOKCorrectionLearning.spacing(text) != nil {
+            parts = [.init(reading: reading, choice: choice)]
+        } else {
+            parts = ATOKClauses.restoringBoundaries(of: choice, reading: reading, alternatives: references,
+                                                   isUnsegmentedText: matching == nil)
+        }
         composingText.insertAtCursorPosition(reading, inputStyle: .direct)
         conversionStartComposingText = composingText
         clauses = ATOKClauses(parts: parts, original: choice, isReconversion: true)
         loadClauseChoices()
         return true
+    }
+
+    @discardableResult
+    @MainActor private func applyATOKCorrectionRules(to candidates: inout [Candidate], reading: String,
+                                                     inputCount: Int, following: String) -> Candidate? {
+        guard Config.Learning().value != .nothing, Config.ATOKPreferLearnedSpelling().value,
+              let saved = try? ATOKCorrectionLearning.observations(in: self.azooKeyMemoryDir) else { return nil }
+        let active = saved.lazy.filter { $0.confirmations >= 2 }.map(\.rule)
+        let ruby = reading.toKatakana()
+        let count = ComposingCount.inputCount(inputCount)
+        var preferred: String?
+        if active.contains(where: { if case .contextual = $0 { return true }; return false }),
+           let scope = ATOKCorrectionLearning.Context.forClause(candidates.first?.text ?? "", following: following) {
+            preferred = active.compactMap { rule -> String? in
+                if case .contextual(ruby, scope, let text) = rule { return text }
+                return nil
+            }.first
+        }
+        if let first = candidates.first, preferred == nil {
+            if Config.ATOKDigitWidth().value == .learned, let number = ATOKCorrectionLearning.NumberForm.parse(first.text),
+               let style = active.compactMap({ rule -> ATOKCorrectionLearning.NumberStyle? in
+                   if case .number(number.use, let style) = rule { return style }
+                   return nil
+               }).first {
+                preferred = number.render(style)
+            } else if Config.ATOKSpaceWidth().value == .learned, let (direction, _) = ATOKCorrectionLearning.spacing(first.text),
+                      let separated = active.compactMap({ rule -> Bool? in
+                          if case .boundary(direction, let separated) = rule { return separated }
+                          return nil
+                      }).first {
+                preferred = ATOKCorrectionLearning.applyingSpacing(to: first.text, separated: separated,
+                                                                   fullWidth: learnedATOKSymbolWidths[" "] ?? false)
+            }
+        }
+        let promoted = preferred.map { text in
+            var choice = candidates.first { $0.text == text && ATOKClauses.isAligned($0, with: ruby) }
+                ?? ATOKClauses.verbatim(text, reading: ruby)
+            choice.composingCount = count
+            candidates.removeAll { $0.text == text }
+            candidates.insert(choice, at: 0)
+            return choice
+        }
+        if let corrected = atokCorrectedReading(for: reading),
+           var hint = dictionaryClauses(corrected).first(where: { $0.text == corrected && !ATOKCorrectionLearning.isNameLike($0) }) {
+            hint.composingCount = count
+            hint.isLearningTarget = false
+            candidates.removeAll { $0.text == hint.text }
+            candidates.insert(hint, at: min(2, candidates.count))
+        }
+        return promoted
+    }
+
+    @MainActor private func atokCorrectedReading(for reading: String) -> String? {
+        guard Config.Learning().value != .nothing, Config.ATOKPreferLearnedSpelling().value,
+              let saved = try? ATOKCorrectionLearning.observations(in: self.azooKeyMemoryDir) else { return nil }
+        let ruby = reading.toKatakana()
+        for observation in saved where observation.confirmations >= 2 {
+            if case .reading(ruby, let corrected) = observation.rule { return corrected }
+        }
+        return nil
     }
 
     public var focusedClauseOffset: Int { clauses?.prefix.utf16.count ?? 0 }
@@ -1808,6 +2029,7 @@ extension SegmentsManager {
     public func beginATOKClauses() {
         guard clauses == nil, !isPostConverting, !isSelectingPrediction,
               !didExperienceSegmentEdition else { return }
+        if atokCorrectedReading(for: convertTarget) != nil { return }
         if let parts = ATOKClauses.separatingMiddleDots(in: convertTarget, splitText: { reading in
             let choice = clauseCandidates(reading, rich: false).first ?? ATOKClauses.verbatim(reading, reading: reading)
             return ATOKClauses.split(choice, reading: reading)
@@ -1826,8 +2048,37 @@ extension SegmentsManager {
             parts = ATOKClauses.split(preview, reading: convertTarget)
         }
         guard parts.count > 1 else { return }
-        clauses = ATOKClauses(parts: parts, original: preview)
+        let learnedParts = applyingATOKClausePreferences(to: parts)
+        clauses = ATOKClauses(parts: learnedParts, original: preview)
         requestResettingSelection()
+    }
+
+    @MainActor private func applyingATOKClausePreferences(to parts: [ATOKClauses.Part]) -> [ATOKClauses.Part] {
+        guard Config.Learning().value != .nothing, Config.ATOKPreferLearnedSpelling().value,
+              let saved = try? ATOKCorrectionLearning.observations(in: self.azooKeyMemoryDir),
+              saved.contains(where: { if case .contextual = $0.rule { return $0.confirmations >= 2 }; return false }) else { return parts }
+        return parts.enumerated().map { index, part in
+            let following = parts.dropFirst(index + 1).prefix(2).map(\.choice.text).joined()
+            func preferred(reading: String, scope: ATOKCorrectionLearning.Context?) -> String? {
+                guard let scope else { return nil }
+                let ruby = reading.toKatakana()
+                for observation in saved where observation.confirmations >= 2 {
+                    if case .contextual(ruby, scope, let text) = observation.rule { return text }
+                }
+                return nil
+            }
+            var text = preferred(reading: part.reading, scope: ATOKCorrectionLearning.Context.forClause(part.choice.text, following: following))
+            if text == nil, let tail = part.choice.data.last, CIDData.isJoshi(cid: tail.lcid),
+               "をが".contains(tail.word), part.reading.toKatakana().hasSuffix(tail.ruby) {
+                let headReading = String(part.reading.dropLast(tail.ruby.count))
+                text = preferred(reading: headReading, scope: ATOKCorrectionLearning.Context.classify(tail.word + following))
+                    .map { $0 + tail.word }
+            }
+            guard let text, text != part.choice.text else { return part }
+            var adjusted = part
+            adjusted.choice = ATOKClauses.verbatim(text, reading: part.reading)
+            return adjusted
+        }
     }
 
     // 学習済みの語句が一つに結合されても、元の辞書から区切りと同音異義語を取り出す。
@@ -1877,7 +2128,19 @@ extension SegmentsManager {
             candidates = available ?? clauseCandidates(part.reading, rich: true)
         }
         let fallback = context.useZenzai && !part.isMiddleDotRun ? dictionaryClauses(part.reading) : []
-        let alternatives = (Array(candidates.prefix(3)) + fallback + Array(candidates.dropFirst(3))).filter {
+        let formatting: [String]
+        if session.isReconversion, Config.ATOKDigitWidth().value == .learned, let number = ATOKCorrectionLearning.NumberForm.parse(choice.text) {
+            formatting = [.halfWidth, .fullWidth, .kanji].compactMap(number.render)
+        } else if session.isReconversion, Config.ATOKSpaceWidth().value == .learned,
+                  let (_, separated) = ATOKCorrectionLearning.spacing(choice.text),
+                  let adjusted = ATOKCorrectionLearning.applyingSpacing(to: choice.text, separated: !separated,
+                                                                        fullWidth: learnedATOKSymbolWidths[" "] ?? false) {
+            formatting = [adjusted]
+        } else {
+            formatting = []
+        }
+        let formatted = formatting.map { ATOKClauses.verbatim($0, reading: part.reading) }
+        let alternatives = (Array(candidates.prefix(3)) + formatted + fallback + Array(candidates.dropFirst(3))).filter {
             seen.insert($0.text).inserted
         }
         if session.isReconversion {
@@ -1886,6 +2149,12 @@ extension SegmentsManager {
             session.alternatives = [choice] + words + others
         } else {
             session.alternatives = [choice] + alternatives
+        }
+        if !part.isMiddleDotRun, session.isReconversion {
+            var learned = session.alternatives
+            applyATOKCorrectionRules(to: &learned, reading: part.reading, inputCount: part.reading.count,
+                                     following: session.suffix + (getCleanRightSideContext(maxCount: 18) ?? ""))
+            session.alternatives = [choice] + learned.filter { $0.text != choice.text }
         }
         clauses = session
         postConversion = nil
