@@ -10,15 +10,22 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     private var inputLanguage: InputLanguage = .japanese
     private var shiftTap = ShiftTapTracker()
     private var lastATOKCommit: (SegmentsManager.ATOKCommit, NSRange)?
-    private var editableATOKCommit: (SegmentsManager.ATOKCommit, NSRange)?
+    private struct ATOKEditableCommit {
+        let commits: [SegmentsManager.ATOKCommit]
+        let text: String
+        let range: NSRange
+    }
+    private var editableATOKCommit: ATOKEditableCommit?
+    private var editableATOKPair: ATOKEditableCommit?
+    private var precedingATOKCommit: (SegmentsManager.ATOKCommit, NSRange)?
     private var reconversionOriginal: String?
     private struct ATOKDeletion {
-        let commit: SegmentsManager.ATOKCommit
+        let source: ATOKEditableCommit
         var edit: ATOKBackspaceLearning.Edit
         var needsLearning: Bool
     }
     private var atokDeletion: ATOKDeletion?
-    private var atokInsertion: (SegmentsManager.ATOKCommit, ATOKBackspaceLearning.Edit, NSRange)?
+    private var atokInsertion: (ATOKEditableCommit, ATOKBackspaceLearning.Edit, NSRange)?
     private let atokBackspaceScheduler = DebouncedActionScheduler()
 
     private var atokEnglishEnabled: Bool {
@@ -220,6 +227,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         finishATOKBackspace(in: sender as? IMKTextInput)
         atokInsertion = nil
         lastATOKCommit = nil
+        precedingATOKCommit = nil
         reconversionOriginal = nil
         self.segmentsManager.deactivate(flushLearningData: false)
         (NSApplication.shared.delegate as? AppDelegate)?.scheduleLearningDataCommit()
@@ -239,6 +247,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
 
     @MainActor
     override func commitComposition(_ sender: Any!) {
+        precedingATOKCommit = nil
         // Unicode入力モードの場合は状態だけリセットして終了
         // マウスクリック等でOSがMarkedTextを確定した場合、IME側からは消せないため
         if case .unicodeInput = self.inputState {
@@ -281,6 +290,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             let englishMode = value == "com.apple.inputmethod.Roman"
 
             if englishMode {
+                precedingATOKCommit = nil
                 // 英語モードへの切り替え通知（実際の処理はhandleで行う）
                 // メニューバーやshortcut経由の切り替えに対応する。
                 // composing中でも英数キーMarkedTextを保ったまま英語入力へ移る。
@@ -336,6 +346,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         if event.type == .leftMouseDown {
             cancelATOKBackspace()
             lastATOKCommit = nil
+            precedingATOKCommit = nil
             atokInsertion = nil
             if !self.segmentsManager.isEmpty {
                 self.commitComposition(client)
@@ -357,6 +368,18 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             || (modifiers == [.control, .shift] && (logicalKey == "y" || (logicalKey == nil && event.keyCode == 16)))
         if !isCommitRecovery { segmentsManager.flushPendingATOKLearning() }
         let nativeATOKEdit = style == .atok && inputLanguage == .japanese && inputState == .none && modifiers.isEmpty
+        if let (preceding, range) = precedingATOKCommit, inputState == .none {
+            let startsAdjacentComposition: Bool
+            switch userAction {
+            case .input, .number:
+                startsAdjacentComposition = nativeATOKEdit && client.selectedRange() == NSRange(location: NSMaxRange(range), length: 0)
+                    && !ATOKReconversion.hasMarkedText(in: client.markedRange())
+                    && exactText(client, in: range) == preceding.text
+            default:
+                startsAdjacentComposition = false
+            }
+            if !startsAdjacentComposition { precedingATOKCommit = nil }
+        }
         if nativeATOKEdit && (event.keyCode == 51 || event.keyCode == 117) {
             trackATOKDeletion(event.keyCode == 51 ? .backward : .forward, in: client)
             lastATOKCommit = nil
@@ -580,6 +603,8 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         case .showCandidateWindow:
             self.segmentsManager.requestSetCandidateWindowState(visible: true)
         case .hideCandidateWindow:
+            precedingATOKCommit = nil
+            self.segmentsManager.rememberCancelledConversion()
             self.segmentsManager.requestSetCandidateWindowState(visible: false)
         case .scrollDictionaryComment(let pages):
             self.candidatesViewController.scrollComment(pages: pages)
@@ -669,6 +694,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             self.segmentsManager.deleteBackwardFromCursorPosition()
             self.segmentsManager.requestResettingSelection()
         case .cancelConversion:
+            precedingATOKCommit = nil
             reconversionOriginal = nil
             self.segmentsManager.cancelConversion()
         case .selectPrevCandidate:
@@ -1004,43 +1030,67 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         return rect.origin
     }
 
+    @MainActor
     private func rememberATOKCommit(_ client: IMKTextInput, submitting candidate: Candidate? = nil, learn: Bool = true) {
+        let preceding = precedingATOKCommit
+        precedingATOKCommit = nil
         lastATOKCommit = nil
         editableATOKCommit = nil
+        editableATOKPair = nil
         guard inputLanguage == .japanese, Config.KeyOperationStyle().value == .atok,
               let saved = segmentsManager.atokCommit(in: inputState, submitting: candidate, learn: learn) else { return }
         let marked = client.markedRange()
         guard marked.location >= 0, marked.location < NSNotFound - saved.text.utf16.count, marked.length > 0 else { return }
         let range = NSRange(location: marked.location, length: saved.text.utf16.count)
         lastATOKCommit = (saved, range)
-        if saved.canLearnBackspace { editableATOKCommit = (saved, range) }
+        if saved.canAnchorRepairedReading { precedingATOKCommit = (saved, range) }
+        if saved.canLearnBackspace {
+            editableATOKCommit = ATOKEditableCommit(commits: [saved], text: saved.text, range: range)
+            if let (first, firstRange) = preceding, first.canLearnBackspace,
+               NSMaxRange(firstRange) == range.location, exactText(client, in: firstRange) == first.text {
+                let text = first.text + saved.text
+                let joinedRange = NSRange(location: firstRange.location, length: text.utf16.count)
+                if joinedRange.length <= ATOKReconversion.limit,
+                   segmentsManager.canAttemptRepairedReading(after: [first, saved]) {
+                    editableATOKPair = ATOKEditableCommit(commits: [first, saved], text: text, range: joinedRange)
+                }
+            }
+        }
     }
 
     @MainActor
     private func trackATOKDeletion(_ direction: ATOKBackspaceLearning.Direction, in client: IMKTextInput) {
         let previous = atokDeletion
         let original = editableATOKCommit
+        let pair = editableATOKPair
         cancelATOKBackspace()
-        guard previous != nil || original != nil,
+        guard previous != nil || original != nil || pair != nil,
               Config.Learning().value == .inputAndOutput, segmentsManager.isEmpty,
               !ATOKReconversion.hasMarkedText(in: client.markedRange()) else { return }
         let length = client.length()
         let selection = client.selectedRange()
         let read = { (range: NSRange) in self.exactText(client, in: range) }
-        let target: (SegmentsManager.ATOKCommit, ATOKBackspaceLearning.Edit)
+        let target: (ATOKEditableCommit, ATOKBackspaceLearning.Edit)
         if let previous {
-            target = (previous.commit, previous.edit)
+            target = (previous.source, previous.edit)
         } else {
-            guard let (commit, range) = original, selection.length == 0,
-                  (range.location...NSMaxRange(range)).contains(selection.location),
-                  let edit = ATOKBackspaceLearning.Edit(text: commit.text, location: range.location,
+            guard selection.length == 0 else { return }
+            let deletionLocation = direction == .backward ? selection.location - 1 : selection.location
+            let source = pair.flatMap { pair in
+                let firstEnd = pair.range.location + pair.commits[0].text.utf16.count
+                return (pair.range.location..<firstEnd).contains(deletionLocation) ? pair : nil
+            } ?? original
+            guard let source else { return }
+            let range = source.range
+            guard (range.location...NSMaxRange(range)).contains(selection.location),
+                  let edit = ATOKBackspaceLearning.Edit(text: source.text, location: range.location,
                                                         documentLength: length, read: read) else { return }
-            target = (commit, edit)
+            target = (source, edit)
         }
-        let (commit, edit) = target
+        let (source, edit) = target
         guard edit.matches(documentLength: length, selection: selection, read: read),
               let expected = edit.deleting(direction, selection: selection) else { return }
-        atokDeletion = ATOKDeletion(commit: commit, edit: expected, needsLearning: true)
+        atokDeletion = ATOKDeletion(source: source, edit: expected, needsLearning: true)
         atokBackspaceScheduler.schedule(after: 0.5) { [weak self] in
             guard let self else { return }
             self.finishATOKBackspace(in: self.client(), retainEdit: true)
@@ -1065,15 +1115,18 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         let selection = client.selectedRange()
         let length = client.length()
         let read = { (range: NSRange) in self.exactText(client, in: range) }
-        let target: (SegmentsManager.ATOKCommit, ATOKBackspaceLearning.Edit)
+        let target: (ATOKEditableCommit, ATOKBackspaceLearning.Edit)
         if let deletion = atokDeletion {
-            target = (deletion.commit, deletion.edit)
+            guard deletion.source.commits.count == 1 else { return }
+            target = (deletion.source, deletion.edit)
         } else {
-            guard let (commit, range) = editableATOKCommit, selection.location > range.location,
+            guard let source = editableATOKCommit else { return }
+            let range = source.range
+            guard selection.location > range.location,
                   selection.location <= NSMaxRange(range),
-                  let edit = ATOKBackspaceLearning.Edit(text: commit.text, location: range.location,
+                  let edit = ATOKBackspaceLearning.Edit(text: source.text, location: range.location,
                                                         documentLength: length, read: read) else { return }
-            target = (commit, edit)
+            target = (source, edit)
         }
         guard target.1.matches(documentLength: length, selection: selection, read: read) else { return }
         atokInsertion = (target.0, target.1, selection)
@@ -1082,6 +1135,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     @MainActor
     private func cancelATOKBackspace() {
         editableATOKCommit = nil
+        editableATOKPair = nil
         guard atokDeletion != nil else { return }
         atokBackspaceScheduler.cancel()
         atokDeletion = nil
@@ -1101,7 +1155,15 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             return
         }
         if retainEdit { atokDeletion?.needsLearning = false }
-        if segmentsManager.learnATOKBackspace(deletion.commit, keeping: deletion.edit.text) {
+        let learned: Bool
+        if deletion.source.commits.count == 2 {
+            learned = segmentsManager.learnRepairedReading(after: deletion.source.commits, keeping: deletion.edit.text)
+        } else if let commit = deletion.source.commits.first {
+            learned = segmentsManager.learnATOKBackspace(commit, keeping: deletion.edit.text)
+        } else {
+            learned = false
+        }
+        if learned {
             (NSApplication.shared.delegate as? AppDelegate)?.scheduleLearningDataCommit()
         }
     }
@@ -1203,9 +1265,9 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         atokInsertion = nil
         client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         self.clientMarkedTextTracker.didInsertText()
-        if let (commit, edit, selection) = insertion, let expected = edit.inserting(text, selection: selection) {
+        if let (source, edit, selection) = insertion, let expected = edit.inserting(text, selection: selection) {
             editableATOKCommit = nil
-            atokDeletion = ATOKDeletion(commit: commit, edit: expected, needsLearning: true)
+            atokDeletion = ATOKDeletion(source: source, edit: expected, needsLearning: true)
             atokBackspaceScheduler.schedule(after: 0.5) { [weak self] in
                 guard let self else { return }
                 self.finishATOKBackspace(in: self.client(), retainEdit: true)

@@ -25,6 +25,7 @@ struct ConfigWindow: View {
     @ConfigState private var openAiReasoningEffort = Config.OpenAiReasoningEffort()
     @ConfigState private var openAiApiEndpoint = Config.OpenAiApiEndpoint()
     @ConfigState private var learning = Config.Learning()
+    @ConfigState private var learnPhraseConnections = Config.LearnPhraseConnections()
     @ConfigState private var inferenceLimit = Config.ZenzaiInferenceLimit()
     @ConfigState private var debugWindow = Config.DebugWindow()
     @ConfigState private var atokPrediction = Config.ATOKPrediction()
@@ -666,6 +667,26 @@ struct ConfigWindow: View {
                     Text("学習する").tag(Config.Learning.Value.inputAndOutput)
                     Text("学習を停止").tag(Config.Learning.Value.onlyOutput)
                     Text("学習を無視").tag(Config.Learning.Value.nothing)
+                }
+                if learning.value != .nothing, keyOperationStyle.value != .atok || atokPreferLearnedSpelling.value {
+                    Text(learning.value == .inputAndOutput
+                         ? "同じ読みを変換するときは、最後に確定した候補を優先します。"
+                         : "保存済みの候補を優先します。新しい確定は記録しません。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Toggle("変換の結びつきを学習", isOn: $learnPhraseConnections)
+                    .disabled(learning.value == .nothing)
+                if learning.value == .inputAndOutput {
+                    Text("「まじゅつしき」を変換し、文節を分けるか、変換を取り消して「魔術」「式」と確定すると、次回は「魔術式」が候補に出ます。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if learning.value == .onlyOutput && learnPhraseConnections.value {
+                    Text("学習の停止中は、覚えている結びつきが候補に出ます。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
                 LabeledContent {
                     HStack {

@@ -50,6 +50,12 @@ extension Config {
         static let `default` = true
         public static let key: String = "dev.ensan.inputmethod.azooKeyMac.preference.enableLiveConversion"
     }
+    /// 分けて確定した変換を、元の読みの候補として覚える設定
+    public struct LearnPhraseConnections: BoolConfigItem {
+        public init() {}
+        static let `default` = true
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.learnPhraseConnections"
+    }
     /// 円マークの代わりにバックスラッシュを入力する設定
     public struct TypeBackSlash: BoolConfigItem {
         public init() {}

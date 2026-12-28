@@ -268,6 +268,9 @@ public enum ATOKBackspaceLearning {
     public static func resetPreferences(in directory: URL) throws {
         try ATOKSymbolWidthLearning.reset(in: directory)
         try ATOKCorrectionLearning.reset(in: directory)
+        try PhraseConnectionLearning.reset(in: directory)
+        try RepairedReadingLearning(directory: directory).reset()
+        try RecentConversionLearning(directory: directory).reset()
         let url = preferencesURL(in: directory)
         do {
             try FileManager.default.removeItem(at: url)
