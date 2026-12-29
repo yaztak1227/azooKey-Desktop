@@ -4,12 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-all}
 case "$mode" in
-    core|app|input|all|conversion|learning|candidates) ;;
-    *) echo "usage: $0 [core|app|input|all|conversion|learning|candidates]" >&2; exit 2 ;;
+    core|app|input|all|conversion|learning|candidates|long|long-strict) ;;
+    *) echo "usage: $0 [core|app|input|all|conversion|learning|candidates|long|long-strict]" >&2; exit 2 ;;
 esac
 mkdir -p build
-# All AppKit runs share the same Xcode build database and test host.
-if [[ "$mode" != core && -x /usr/bin/lockf && -z "${AZOOKEY_TEST_LOCK_HELD:-}" ]]; then
+# Core and focused runs share SwiftPM's database and generated dictionary.
+# Never replace those resources while a long conversion run is using them.
+if [[ -x /usr/bin/lockf && -z "${AZOOKEY_TEST_LOCK_HELD:-}" ]]; then
     exec /usr/bin/lockf -k "$PWD/build/.isolated-test.lock" /usr/bin/env \
         AZOOKEY_TEST_LOCK_HELD=1 "$PWD/Tools/test-isolated.sh" "$mode"
 fi
@@ -18,8 +19,17 @@ trap 'rm -rf "$work"' EXIT
 if [[ "$mode" != app && "$mode" != input ]]; then
     # Every focused run crosses the boundary between selection and learning.
     loops=(ConversionCandidateLoopTests LearningCandidateLoopTests ClauseRoundTripLoopTests AutoWordLearningTests)
-    shared=$(IFS='|'; echo "${loops[*]}")
+    shared=$(IFS='|'; echo "${loops[*]}")'|[Ss]tandardPhrase|[Bb]oundaryCollocations|CounterPhrases|ReadingRepairs|[Hh]omophone|[Gg]rammar'
     args=(--package-path Core -Xswiftc -DAZOOKEY_ISOLATED_TESTS)
+    # The release converter avoids per-keystroke debug logging for the full corpus.
+    strict=0
+    if [[ "$mode" == long-strict ]]; then strict=1; fi
+    report=${AZOOKEY_LONG_REPORT:-"$PWD/build/long-sentences.tsv"}
+    TMPDIR="$work/" NO_COLOR=1 AZOOKEY_LONG_STRICT="$strict" AZOOKEY_LONG_REPORT="$report" \
+        swift test "${args[@]}" -c release --filter LongSentenceConversionTests 2>&1 | tee "$work/long.log"
+    grep -aFq 'Long sentences: total=1000 ' "$work/long.log" || { echo "Missing long sentence run" >&2; exit 1; }
+    if [[ "$mode" == long || "$mode" == long-strict ]]; then exit 0; fi
+    args+=(--skip LongSentenceConversionTests)
     case "$mode" in
         learning)   args+=(--filter "$shared|[Ll]earning|[Rr]ecent|[Pp]hraseConnection") ;;
         candidates) args+=(--filter "$shared|[Cc]andidate|[Cc]lause|[Pp]article|[Bb]oundary") ;;
@@ -70,7 +80,7 @@ if [[ "$mode" != core ]]; then
         echo "No successful NSTextView conversion test found" >&2
         exit 1
     fi
-    for test in testZenzaiCompoundTermChoices testZenzaiParticleChoices testZenzaiRemembersTheSelectedParticlePhrase \
+    for test in testZenzaiStandardPhraseAsOneClause testZenzaiCompoundTermChoices testZenzaiParticleChoices testZenzaiRemembersTheSelectedParticlePhrase \
                 testZenzaiReusesExplicitCompoundInANewSession; do
         if ! LC_ALL=C grep -aEq "^Test Case .*InputFieldTests.*$test.* passed" "$work/app.log"; then
             echo "Missing completed conversion test: $test" >&2

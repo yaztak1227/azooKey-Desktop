@@ -80,7 +80,7 @@ import Testing
     #expect(candidates(link.reading).contains { $0.text == link.word })
 }
 
-/// The compiled LOUDS resource itself supplies full technical compounds.
+/// Verify the raw control terms and the complete candidate list for supplemental compounds.
 @MainActor
 @Test func technicalTermsAreInCompiledStandardDictionary() throws {
     let root = try #require(StandardDictionary.directory)
@@ -95,17 +95,26 @@ import Testing
         sharedContainerURL: CompiledUserDictionaryStore.directoryURL(memoryDirectoryURL: memory),
         textReplacer: .withDefaultEmojiDictionary(), specialCandidateProviders: nil, metadata: nil
     )
-    let url = try #require(Bundle.module.url(forResource: "control_terms", withExtension: "tsv",
-                                              subdirectory: "TechnicalTerms"))
-    let rows = try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline).dropFirst()
-    #expect(rows.count >= 22)
-    for row in rows {
+    let rows = try ["control_terms", "compounds"].flatMap { resource -> [(Substring, Bool)] in
+        let url = try #require(Bundle.module.url(forResource: resource, withExtension: "tsv",
+                                                 subdirectory: "TechnicalTerms"))
+        let entries = try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline).dropFirst()
+        #expect(entries.count >= (resource == "control_terms" ? 22 : 119))
+        return entries.map { ($0, resource == "compounds") }
+    }
+    for (row, supplemental) in rows {
         let columns = row.split(separator: "\t").map(String.init)
         try #require(columns.count == 2)
         let (reading, word) = (columns[0], columns[1])
         var input = ComposingText()
         input.insertAtCursorPosition(reading, inputStyle: .direct)
-        let matches = converter.requestCandidates(input, options: options).mainResults.filter { $0.text == word }
+        let raw = converter.requestCandidates(input, options: options).mainResults
+        let candidates = supplemental ? TechnicalTermCandidates.enriched(
+            raw, reading: reading, composingCount: .surfaceCount(reading.count),
+            learnedPrefixes: [], remainderCandidates: { _ in [] }
+        ) : raw
+        let matches = candidates.filter { $0.text == word }
+        if supplemental { #expect(matches.count == 1, "\(reading) → \(word)") }
         #expect(matches.contains { $0.data.count == 1 && $0.data[0].lcid == CIDData.一般名詞.cid
             && !$0.data[0].metadata.contains(.isFromUserDictionary) }, "\(reading) → \(word)")
         converter.stopComposition()

@@ -311,6 +311,30 @@ final class InputFieldTests: XCTestCase {
         }
     }
 
+    func testZenzaiStandardPhraseAsOneClause() throws {
+        try withField { controller, view in
+            let manager = SegmentsManager(kanaKanjiConverter: StandardDictionary.converter(),
+                                          applicationDirectoryURL: AppGroup.memoryDirectoryURL(),
+                                          containerURL: AppGroup.containerURL(), context: .init(useZenzai: true))
+            controller.segmentsManager = manager
+            let keys: [Character: UInt16] = ["a": 0, "m": 46, "e": 14, "g": 5, "t": 17]
+            for letter in "amegaagatta" { try press(controller, XCTUnwrap(keys[letter]), String(letter)) }
+            XCTAssertEqual(view.string, "あめがあがった")
+            try press(controller, 49, " ")
+            XCTAssertEqual(view.string, "雨が上がった")
+            XCTAssertEqual(manager.previewCandidate?.text, "雨が上がった")
+            try press(controller, 49, " ")
+            guard case .selecting(let candidates, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+                return XCTFail("雨が上がったの候補一覧が開きません")
+            }
+            XCTAssertEqual(candidates.first?.text, "雨が上がった")
+            XCTAssertEqual(candidates.first?.data.map(\.ruby).joined(), "アメガアガッタ")
+            try press(controller, 36, "\r")
+            XCTAssertEqual(view.string, "雨が上がった")
+            XCTAssertFalse(view.hasMarkedText())
+        }
+    }
+
     func testZenzaiCompoundTermChoices() throws {
         let cases = [
             ("heiru-pu", "閉ループ", ""), ("kairu-pu", "開ループ", ""),

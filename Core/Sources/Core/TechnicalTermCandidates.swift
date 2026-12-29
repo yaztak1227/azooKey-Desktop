@@ -9,8 +9,8 @@ enum TechnicalTermCandidates {
     }
 
     // TSV は一度だけ読み、変換ごとは読みの長さに比例する回数の辞書参照に抑える。
-    private static let entries: [String: [Entry]] = {
-        guard let url = Bundle.module.url(forResource: "control_terms", withExtension: "tsv",
+    private static func load(_ resource: String) -> [String: [Entry]] {
+        guard let url = Bundle.module.url(forResource: resource, withExtension: "tsv",
                                           subdirectory: "TechnicalTerms"),
               let source = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
         var result: [String: [Entry]] = [:]
@@ -24,7 +24,18 @@ enum TechnicalTermCandidates {
             result[reading, default: []].append(.init(reading: reading, word: word))
         }
         return result
-    }()
+    }
+
+    private static let compounds = load("compounds")
+    private static let entries = load("control_terms").merging(compounds, uniquingKeysWith: +)
+
+    static var compoundReadings: [String] { Array(compounds.keys) }
+
+    /// 複合語の表記を一意に選べる場合だけ自動分割に利用する。
+    static func unambiguousCompound(for reading: String) -> String? {
+        guard let found = compounds[reading], found.count == 1 else { return nil }
+        return found[0].word
+    }
 
     private static let readingLengths = Set(entries.keys.map(\.count)).sorted(by: >)
 

@@ -70,37 +70,42 @@ class Term:
 
 
 def load_terms(source: Path, dictionary: Path) -> dict[str, list[Term]]:
-    """Read the small, project-authored control vocabulary copied for Swift use."""
-    file = source / "control_terms.tsv"
+    """Merge the reviewed term lists without changing existing dictionary weights."""
+    filenames = ("control_terms.tsv", "compounds.tsv")
     if (source.is_symlink() or not source.is_dir()
-        or {entry.name for entry in source.iterdir()} != {file.name}
-        or file.is_symlink() or not file.is_file()):
+        or {entry.name for entry in source.iterdir()} != set(filenames)):
         raise ValueError("Invalid TechnicalTerms resource directory")
     alphabet = (dictionary / "louds/charID.chid").read_text(encoding="utf-8")
     char_ids = {char: index for index, char in enumerate(alphabet)}
-    lines = file.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0] != "reading\tword":
-        raise ValueError("TechnicalTerms must start with reading and word columns")
     groups: dict[str, list[Term]] = defaultdict(list)
     seen: set[tuple[str, str]] = set()
-    for line_number, line in enumerate(lines[1:], 2):
-        fields = line.split("\t")
-        if len(fields) != 2:
-            raise ValueError(f"{file.name}:{line_number}: expected two columns")
-        reading, word = fields
-        if (not re.fullmatch(r"[ぁ-ゖー]+", reading)
-            or not re.fullmatch(r"[一-龯々ァ-ヴー・]+", word)
-            or (reading, word) in seen):
-            raise ValueError(f"{file.name}:{line_number}: invalid or duplicate technical term")
-        seen.add((reading, word))
-        katakana = reading.translate(HIRAGANA_TO_KATAKANA)
-        try:
-            path = bytes(char_ids[char] for char in katakana)
-        except KeyError as error:
-            raise ValueError(f"{file.name}:{line_number}: unknown reading character {error}") from error
-        utf16 = struct.iter_unpack("<H", katakana[0].encode("utf-16-le"))
-        identifier = "[" + "_".join(f"{unit:04X}" for (unit,) in utf16) + "]"
-        groups[identifier].append(Term(katakana.encode("utf-8"), word.encode("utf-8"), path))
+    for filename in filenames:
+        file = source / filename
+        if file.is_symlink() or not file.is_file():
+            raise ValueError("Invalid technical vocabulary resource")
+        lines = file.read_text(encoding="utf-8").splitlines()
+        if not lines or lines[0] != "reading\tword":
+            raise ValueError("TechnicalTerms must start with reading and word columns")
+        for line_number, line in enumerate(lines[1:], 2):
+            fields = line.split("\t")
+            if len(fields) != 2:
+                raise ValueError(f"{file.name}:{line_number}: expected two columns")
+            reading, word = fields
+            if (not re.fullmatch(r"[ぁ-ゖー]+", reading)
+                or not re.fullmatch(r"[一-龯々ぁ-ゖァ-ヴー・]+", word)
+                or (reading, word) in seen):
+                raise ValueError(f"{file.name}:{line_number}: invalid or duplicate technical term")
+            seen.add((reading, word))
+            katakana = reading.translate(HIRAGANA_TO_KATAKANA)
+            try:
+                path = bytes(char_ids[char] for char in katakana)
+            except KeyError as error:
+                raise ValueError(f"{file.name}:{line_number}: unknown reading character {error}") from error
+            utf16 = struct.iter_unpack("<H", katakana[0].encode("utf-16-le"))
+            identifier = "[" + "_".join(f"{unit:04X}" for (unit,) in utf16) + "]"
+            term = Term(katakana.encode("utf-8"), word.encode("utf-8"), path,
+                        score=-8.0 if filename == "compounds.tsv" else -11.0)
+            groups[identifier].append(term)
     if not seen:
         raise ValueError("TechnicalTerms has no entries")
     return groups

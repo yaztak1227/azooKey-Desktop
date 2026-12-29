@@ -27,7 +27,7 @@ struct StandardDictionaryPlugin: BuildToolPlugin {
                         dictionary.path, names.path, output.path],
             // Track the whole copied resource directory so additions also rerun
             // the generator's allowlist check during incremental builds.
-            inputFiles: [generator, dictionary, names, terms, termsFile,
+            inputFiles: [generator, dictionary, names, terms, termsFile, terms.appending(path: "compounds.tsv"),
                          context.package.directoryURL.appending(path: "Package.swift")]
                 + sources + reviewedDocuments,
             outputFiles: [output]

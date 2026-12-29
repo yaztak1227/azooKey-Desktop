@@ -105,6 +105,15 @@ struct ClauseRoundTripLoopTests {
             manager.insertCompositionSeparator(inputStyle: .direct)
             manager.beginATOKClauses()
             manager.requestSetCandidateWindowState(visible: false)
+            if reading == "あめがふる" {
+                // The initial phrase is now one choice. Recreate the old
+                // boundary explicitly before checking the user's second choice.
+                #expect(manager.previewCandidate?.text == "雨が降る")
+                #expect(!manager.moveClause(1))
+                manager.editSegment(count: -1, atok: true)
+                manager.editSegment(count: -1, atok: true)
+                #expect(manager.previewCandidate?.data.map(\.ruby).joined() == "アメガ")
+            }
             guard manager.moveClause(1) else {
                 Issue.record("後続文節がありません: \(reading)")
                 _ = manager.commitMarkedText(inputState: .previewing, learn: false)

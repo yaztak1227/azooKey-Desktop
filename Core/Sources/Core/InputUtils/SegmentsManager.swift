@@ -1207,6 +1207,20 @@ public final class SegmentsManager {
                 result.firstClauseResults, reading: target.convertTarget, composingCount: count,
                 learnedPrefixes: prefixes, remainderCandidates: remainderCandidates
             )
+            // Keep the original as a choice. Manual boundaries, predictions and
+            // the more specific learning preferences below take precedence.
+            if atok, conversionStartComposingText != nil, !isSelectingPrediction,
+               target.convertTarget.count >= 4, let initial = result.mainResults.first,
+               initial.actions.isEmpty, initial.isLearningTarget,
+               target.isWholeComposingText(composingCount: initial.composingCount),
+               ATOKClauses.isAligned(initial, with: target.convertTarget) {
+                let contextual = ContextualHomophones.rerank(initial, reading: target.convertTarget)
+                let adjusted = LongSentenceGrammar.rerank(contextual, reading: target.convertTarget)
+                if adjusted.text != initial.text {
+                    result.mainResults.removeAll { $0.text == adjusted.text }
+                    result.mainResults.insert(adjusted, at: 0)
+                }
+            }
         }
         // Rank matching candidates before applying more specific spelling and phrase corrections.
         if !limited, !didExperienceSegmentEdition, Config.Learning().value != .nothing,
@@ -2530,7 +2544,7 @@ extension SegmentsManager {
                 }
             }
         }
-        let parts: [ATOKClauses.Part]
+        var parts: [ATOKClauses.Part]
         if convertTarget.count >= 4, ATOKClauses.isAligned(preview, with: convertTarget),
            preview.data.contains(where: { $0.metadata.contains(.isLearned) }) {
             let references = dictionaryClauses(convertTarget)
@@ -2538,7 +2552,15 @@ extension SegmentsManager {
         } else {
             parts = ATOKClauses.split(preview, reading: convertTarget)
         }
-        if parts.count == 1 {
+        let originalCount = parts.count
+        if convertTarget.count >= 4, ATOKClauses.isAligned(preview, with: convertTarget),
+           !recentConversionLearning.hasPreference(for: convertTarget) {
+            parts = ContextualHomophones.refineSplit(parts, original: preview, reading: convertTarget)
+            parts = StandardPhrases.grouping(parts)
+            parts = CounterPhrases.refine(parts)
+            parts = BoundaryCollocations.refine(parts)
+        }
+        if originalCount == 1, parts.first?.choice.text == preview.text {
             // The full preview can be a single word even when the converter's first
             // prefix result is shorter. Keep that visible full-range choice selectable.
             let firstCount = restrictedRawCandidates?.first.map(consumedReadingCount(of:)) ?? convertTarget.count
@@ -2627,7 +2649,11 @@ extension SegmentsManager {
         if part.isMiddleDotRun {
             candidates = [true, false].map { ATOKClauses.verbatim(part.middleDots(fullWidth: $0), reading: part.reading) }
         } else {
-            candidates = available ?? clauseCandidates(part.reading, rich: true)
+            let raw = available ?? clauseCandidates(part.reading, rich: true)
+            candidates = TechnicalTermCandidates.enriched(
+                raw, reading: part.reading, composingCount: .surfaceCount(part.reading.count),
+                learnedPrefixes: [], remainderCandidates: { self.dictionaryClauses($0) }
+            )
         }
         let fallback = context.useZenzai && !part.isMiddleDotRun ? dictionaryClauses(part.reading) : []
         let formatting: [String]
@@ -2641,7 +2667,8 @@ extension SegmentsManager {
         } else {
             formatting = []
         }
-        let formatted = formatting.map { ATOKClauses.verbatim($0, reading: part.reading) }
+        let counterForms = session.isReconversion ? [] : CounterPhrases.alternatives(for: part)
+        let formatted = (formatting + counterForms).map { ATOKClauses.verbatim($0, reading: part.reading) }
         let alternatives = (Array(candidates.prefix(3)) + formatted + fallback + Array(candidates.dropFirst(3))).filter {
             seen.insert($0.text).inserted
         }
@@ -2655,7 +2682,9 @@ extension SegmentsManager {
             let others = arranged.dropFirst().filter { !ATOKReconversion.isJapaneseText($0.text) }
             session.alternatives = [choice] + words + others
         } else {
-            session.alternatives = arranged
+            session.alternatives = part.isMiddleDotRun ? arranged : ContextualHomophones.rankAlternatives(
+                arranged, reading: part.reading, left: session.prefix, right: session.suffix
+            )
         }
         if !part.isMiddleDotRun, session.isReconversion {
             var learned = session.alternatives
