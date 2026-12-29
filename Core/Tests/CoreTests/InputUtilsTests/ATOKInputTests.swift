@@ -63,6 +63,25 @@ private func route(_ state: InputState, _ key: UInt16, _ text: String?,
     #expect(manager.isEmpty)
 }
 
+@Test(arguments: [Config.KeyOperationStyle.Value.standard, .atok])
+func pageShortcutsKeepNumberPadAndCharacterStylesSeparate(_ style: Config.KeyOperationStyle.Value) {
+    for (number, code) in [UInt16(82), 83, 84, 85, 86, 87, 88, 89, 91, 92].enumerated() {
+        guard case (.selectNumberCandidate(let selected), _) = route(.selecting, code, String(number), style: style),
+              case (.appendPieceToMarkedText, _) = route(.composing, code, String(number), style: style) else {
+            Issue.record("Unexpected keypad action for \(number)")
+            continue
+        }
+        #expect(selected == number)
+    }
+    guard case (.showCharacterStyleCandidates, .fallthrough) = route(.selecting, 49, " ", [.control, .shift], style: style),
+          case (.selectCandidatePage(-1), _) = route(.selecting, 116, nil, style: style),
+          case (.selectCandidatePage(1), _) = route(.selecting, 121, nil, style: style),
+          case (.fallthrough, _) = route(.selecting, 83, "1", [.command], style: style) else {
+        Issue.record("Page navigation or character style shortcut was intercepted")
+        return
+    }
+}
+
 @Test func shiftSpaceAndCommandsDoNotStartEnglish() {
     guard case (.selectPrevCandidate, _) = route(.selecting, 49, " ", [.shift]),
           case (.selectCandidatePage(-1), _) = route(.selecting, 49, " ", [.option, .shift]),

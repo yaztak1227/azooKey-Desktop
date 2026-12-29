@@ -27,7 +27,7 @@ private func makeEditedRangeScenario() -> (manager: SegmentsManager, selectedRub
 @MainActor
 @Test func testAdditionalHiraganaCandidateUsesEditedSelectionRuby() async throws {
     let (manager, selectedRuby) = makeEditedRangeScenario()
-    manager.requestSelectingPrevCandidate()
+    manager.requestSelectingAdditionalCandidates()
 
     switch manager.getCurrentCandidateWindow(inputState: .selecting) {
     case .selecting(let candidates, _):
@@ -44,7 +44,7 @@ private func makeEditedRangeScenario() -> (manager: SegmentsManager, selectedRub
 }
 
 @MainActor
-@Test func testAdditionalCandidatesExpandInSuffixOrder() async throws {
+@Test func testPreviousCandidateDoesNotExpandCharacterStyles() async throws {
     let manager = makeSegmentsManager()
     manager.insertAtCursorPosition("abc", inputStyle: .direct)
     manager.requestSetCandidateWindowState(visible: true)
@@ -53,27 +53,22 @@ private func makeEditedRangeScenario() -> (manager: SegmentsManager, selectedRub
 
     switch manager.getCurrentCandidateWindow(inputState: .selecting) {
     case .selecting(let candidates, let selectionIndex):
-        #expect(selectionIndex == 0)
+        #expect(selectionIndex != nil)
         let firstContexts = manager.makeCandidatePresentations(candidates).map(\.displayContext)
         #expect(firstContexts.count == candidates.count)
-        #expect(firstContexts.first?.annotationText == "ひらがな")
+        #expect(firstContexts.allSatisfy { $0.annotationText == nil })
     case .hidden, .composing:
         Issue.record("Expected selecting state after first previous-selection request.")
         return
     }
 
-    manager.requestSelectingPrevCandidate()
+    manager.requestSelectingAdditionalCandidates()
 
     switch manager.getCurrentCandidateWindow(inputState: .selecting) {
     case .selecting(let candidates, let selectionIndex):
         #expect(selectionIndex == 0)
         let contexts = manager.makeCandidatePresentations(candidates).map(\.displayContext)
-        if contexts.count >= 2 {
-            #expect(contexts[0].annotationText == "カタカナ")
-            #expect(contexts[1].annotationText == "ひらがな")
-        } else {
-            Issue.record("Expected at least 2 additional candidates after second request.")
-        }
+        #expect(contexts.prefix(5).compactMap(\.annotationText) == ["英数", "全角英数", "半角カナ", "カタカナ", "ひらがな"])
     case .hidden, .composing:
         Issue.record("Expected selecting state after second previous-selection request.")
     }
@@ -85,9 +80,7 @@ private func makeEditedRangeScenario() -> (manager: SegmentsManager, selectedRub
     manager.insertAtCursorPosition("abc", inputStyle: .direct)
     manager.requestSetCandidateWindowState(visible: true)
 
-    for _ in 0..<10 {
-        manager.requestSelectingPrevCandidate()
-    }
+    manager.requestSelectingAdditionalCandidates()
 
     switch manager.getCurrentCandidateWindow(inputState: .selecting) {
     case .selecting(let candidates, _):
@@ -105,7 +98,7 @@ private func makeEditedRangeScenario() -> (manager: SegmentsManager, selectedRub
     let manager = makeSegmentsManager()
     manager.insertAtCursorPosition("abc", inputStyle: .direct)
     manager.requestSetCandidateWindowState(visible: true)
-    manager.requestSelectingPrevCandidate()
+    manager.requestSelectingAdditionalCandidates()
 
     switch manager.getCurrentCandidateWindow(inputState: .selecting) {
     case .selecting(let candidates, _):

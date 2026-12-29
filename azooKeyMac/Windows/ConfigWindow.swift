@@ -43,6 +43,7 @@ struct ConfigWindow: View {
     @ConfigState private var systemUserDictionary = Config.SystemUserDictionary()
     @ConfigState private var keyboardLayout = Config.KeyboardLayout()
     @ConfigState private var keyOperationStyle = Config.KeyOperationStyle()
+    @ConfigState private var cycleCandidates = Config.CycleCandidates()
     @ConfigState private var aiBackend = Config.AIBackendPreference()
     @ConfigState private var transformShortcut = Config.TransformShortcut()
 
@@ -566,8 +567,10 @@ struct ConfigWindow: View {
             LabeledContent("Control＋Shift＋Page Up ／ Down", value: "詳細をスクロール")
             LabeledContent("Control＋Shift＋E", value: "入力開始前にユーザ辞書を開く")
             LabeledContent("Space ／ Shift＋Space", value: "次の候補 ／ 前の候補")
+            LabeledContent("Page Down ／ Page Up", value: "次のページ ／ 前のページ")
             LabeledContent("Option＋Space ／ ＋Shift", value: "次のページ ／ 前のページ")
-            LabeledContent("1〜9 ／ 0", value: "表示中の候補を選択（0は10番目）")
+            LabeledContent("Control＋Shift＋Space", value: "英数・カナ・ひらがなの候補を表示")
+            LabeledContent("1〜9 ／ 0（テンキーも可）", value: "表示中の候補を選択（0は10番目）")
             LabeledContent("Delete ／ Esc", value: "変換を取り消して読みに戻す")
             Text("Fキーで変換したあとも表記を変えられます。Returnで確定します。音量などが変わる場合は、fnキーと一緒に押してください。")
                 .font(.callout).foregroundStyle(.secondary)
@@ -593,6 +596,8 @@ struct ConfigWindow: View {
                     Text("標準").tag(Config.KeyOperationStyle.Value.standard)
                     Text("ATOK風").tag(Config.KeyOperationStyle.Value.atok)
                 }
+                Toggle("変換候補の末尾から先頭に戻る", isOn: $cycleCandidates)
+                    .help("先頭から前に戻ると末尾に移ります。ページ送りにも適用します。オフにすると両端で止まります。")
                 Button("ATOK風の入力設定を適用") {
                     keyOperationStyle.value = .atok
                     inputStyle.value = .default

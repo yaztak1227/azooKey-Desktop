@@ -2,10 +2,56 @@ import Cocoa
 import Core
 import KanaKanjiConverterModule
 
-class NonClickableTableView: NSTableView {
+class CandidateTableView: NSTableView {
+    var onRowClick: ((Int) -> Void)?
+    var onPageScroll: ((Int) -> Void)?
+    private var accumulatedScroll: CGFloat = 0
+    private var lastPageScroll: TimeInterval = 0
+    private var pagedInGesture = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func rightMouseDown(with event: NSEvent) {}
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) {
+        let row = self.row(at: self.convert(event.locationInWindow, from: nil))
+        if row >= 0 { onRowClick?(row) }
+    }
     override func otherMouseDown(with event: NSEvent) {}
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let onPageScroll else {
+            super.scrollWheel(with: event)
+            return
+        }
+        guard event.momentumPhase.isEmpty else { return }
+        if event.phase == .ended || event.phase == .cancelled {
+            accumulatedScroll = 0
+            pagedInGesture = false
+            return
+        }
+        guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return }
+        if event.phase == .began {
+            accumulatedScroll = 0
+            pagedInGesture = false
+        }
+        if !event.phase.isEmpty && pagedInGesture { return }
+        if accumulatedScroll != 0, accumulatedScroll.sign != event.scrollingDeltaY.sign {
+            accumulatedScroll = 0
+        }
+        accumulatedScroll += event.scrollingDeltaY
+        let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 28 : 1
+        guard abs(accumulatedScroll) >= threshold else { return }
+        let now = event.timestamp
+        guard now - lastPageScroll >= 0.18 else {
+            accumulatedScroll = 0
+            return
+        }
+        lastPageScroll = now
+        let direction = accumulatedScroll < 0 ? 1 : -1
+        accumulatedScroll = 0
+        if !event.phase.isEmpty { pagedInGesture = true }
+        onPageScroll(direction)
+    }
 }
 
 class CandidateTableCellView: NSTableCellView {
@@ -94,6 +140,8 @@ class BaseCandidateViewController: NSViewController {
     internal var candidates: [CandidatePresentation] = []
     internal var tableView: NSTableView!
     internal var currentSelectedRow: Int = -1
+    internal var footerTextField: NSTextField!
+    internal var footerHeightConstraint: NSLayoutConstraint!
 
     override func loadView() {
         // 親ビュー（ZStackのような役割）
@@ -109,7 +157,7 @@ class BaseCandidateViewController: NSViewController {
 
         // Scroll View（前面）
         let scrollView = NSScrollView()
-        self.tableView = NonClickableTableView()
+        self.tableView = CandidateTableView()
         self.tableView.style = .plain
         scrollView.documentView = self.tableView
         scrollView.hasVerticalScroller = true
@@ -119,8 +167,16 @@ class BaseCandidateViewController: NSViewController {
         scrollView.backgroundColor = .clear
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
+        let footer = NSTextField(labelWithString: "")
+        footer.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        footer.textColor = .secondaryLabelColor
+        footer.alignment = .right
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        self.footerTextField = footer
+        self.footerHeightConstraint = footer.heightAnchor.constraint(equalToConstant: 0)
+
         // 重ね順に応じて subviews を構成（背面 → 前面）
-        containerView.subviews = [materialView, scrollView]
+        containerView.subviews = [materialView, scrollView, footer]
 
         // 制約
         NSLayoutConstraint.activate([
@@ -132,7 +188,12 @@ class BaseCandidateViewController: NSViewController {
             scrollView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: containerView.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
+            scrollView.bottomAnchor.constraint(equalTo: footer.topAnchor),
+
+            footer.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
+            footer.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
+            footer.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            self.footerHeightConstraint
         ])
 
         self.tableView.backgroundColor = .clear
@@ -146,6 +207,7 @@ class BaseCandidateViewController: NSViewController {
         self.tableView.dataSource = self
         self.tableView.selectionHighlightStyle = .regular
         self.tableView.rowHeight = 32
+        self.tableView.intercellSpacing = .zero
 
         self.view = containerView
     }
@@ -168,7 +230,7 @@ class BaseCandidateViewController: NSViewController {
         window.contentView?.wantsLayer = true
         window.contentView?.layer?.masksToBounds = true
 
-        window.styleMask = [.borderless, .resizable]
+        window.styleMask.formUnion(.resizable)
         window.isMovable = true
         window.hasShadow = true
         window.titlebarAppearsTransparent = true
@@ -183,19 +245,26 @@ class BaseCandidateViewController: NSViewController {
         self.candidates = candidates
         self.currentSelectedRow = selectionIndex ?? -1
         self.tableView.reloadData()
+        self.tableView.enclosingScrollView?.contentView.scroll(to: .zero)
+        if let scrollView = self.tableView.enclosingScrollView {
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
         self.resizeWindowToFitContent(cursorLocation: cursorLocation)
         // 描画による選択更新をユーザー操作として通知しない。
         self.updateSelection(to: selectionIndex ?? -1, notifySelectionChange: false)
     }
 
     internal func updateSelection(to row: Int, notifySelectionChange: Bool = true) {
-        if row == -1 {
+        guard candidates.indices.contains(row) else {
+            self.tableView.deselectAll(nil)
+            self.currentSelectedRow = -1
+            self.updateVisibleRows()
             return
         }
+        self.currentSelectedRow = row
         self.tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         self.tableView.scrollRowToVisible(row)
         self.updateSelectionCallback(row, notifySelectionChange: notifySelectionChange)
-        self.currentSelectedRow = row
         self.updateVisibleRows()
     }
 
@@ -247,7 +316,7 @@ class BaseCandidateViewController: NSViewController {
         }
 
         let rowHeight = self.tableView.rowHeight
-        let tableViewHeight = CGFloat(self.numberOfVisibleRows) * rowHeight
+        let tableViewHeight = CGFloat(self.numberOfVisibleRows) * rowHeight + self.footerHeightConstraint.constant
 
         let maxWidth = self.getMaxTextWidth(candidates: self.candidates.lazy.map { $0.candidate.text })
         let windowWidth = min(maximumWindowWidth(on: screen), self.getWindowWidth(maxContentWidth: maxWidth))

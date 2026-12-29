@@ -20,6 +20,13 @@ extension BoolConfigItem {
 }
 
 extension Config {
+    /// 候補とページの両端で反対側へ移動する。
+    public struct CycleCandidates: BoolConfigItem {
+        public init() {}
+        static let `default` = true
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.cycleCandidates"
+    }
+
     /// デバッグウィンドウにd/Dで遷移する設定
     public struct DebugWindow: BoolConfigItem {
         public init() {}

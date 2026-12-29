@@ -60,14 +60,18 @@ import XCTest
 /// candidate navigation, marking and insertion all go through the app controller.
 private final class FieldController: azooKeyMacInputController {
     var field: TextViewClient?
+    nonisolated(unsafe) var rendersCandidates = false
     override func client() -> (any IMKTextInput & NSObjectProtocol)! { field }
-    override func refreshCandidateWindow() {}
+    override func refreshCandidateWindow() {
+        if rendersCandidates { super.refreshCandidateWindow() }
+    }
     override func refreshPredictionWindow() {}
 }
 
 @MainActor
 final class InputFieldTests: XCTestCase {
-    private func withField(learning: Config.Learning.Value = .nothing, _ run: (FieldController, NSTextView) throws -> Void) throws {
+    private func withField(learning: Config.Learning.Value = .nothing, cycleCandidates: Bool = true,
+                           _ run: (FieldController, NSTextView) throws -> Void) throws {
         let defaults = Config.userDefaults
         let directory = AppGroup.memoryDirectoryURL()
         guard Bundle.main.bundleIdentifier == "local.azooKey.tests.azooKeyMac",
@@ -85,6 +89,7 @@ final class InputFieldTests: XCTestCase {
         settings[Config.Learning.key] = try JSONEncoder().encode(learning)
         settings[Config.LearnPhraseConnections.key] = true
         settings[Config.LiveConversion.key] = false
+        settings[Config.CycleCandidates.key] = cycleCandidates
         settings[Config.ATOKSymbolWidth.key] = "halfWidth"
         settings[Config.ATOKSymbolOverrides.key] = ["/": "contextual", "?": "halfWidth"]
         settings[Config.ATOKTripleDot.key] = "halfDots"
@@ -106,9 +111,10 @@ final class InputFieldTests: XCTestCase {
         XCTAssertFalse(NSApp.isActive)
     }
 
-    private func press(_ controller: FieldController, _ code: UInt16, _ characters: String, nativeCommand: Selector? = nil) throws {
+    private func press(_ controller: FieldController, _ code: UInt16, _ characters: String,
+                       modifiers: NSEvent.ModifierFlags = [], nativeCommand: Selector? = nil) throws {
         let event = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
             isARepeat: false, keyCode: code
         ))
@@ -129,6 +135,56 @@ final class InputFieldTests: XCTestCase {
     private func typeKanji(_ controller: FieldController) throws {
         for (code, letter) in zip([40, 0, 45, 38, 34] as [UInt16], "kanji") {
             try press(controller, code, String(letter))
+        }
+    }
+
+    private func openKanjiCandidates(_ controller: FieldController) throws -> [String] {
+        controller.rendersCandidates = true
+        try typeKanji(controller)
+        try press(controller, 49, " ")
+        try press(controller, 49, " ")
+        guard case .selecting(let candidates, let selection) = controller.segmentsManager.getCurrentCandidateWindow(inputState: controller.inputState) else {
+            return try XCTUnwrap(nil, "かんじの変換候補が表示されていません")
+        }
+        XCTAssertEqual(selection, 0)
+        XCTAssertTrue(candidates.allSatisfy { $0.data.map(\.ruby).joined() == "カンジ" })
+        return candidates.map(\.text)
+    }
+
+    private func assertCandidatePage(_ controller: FieldController, _ view: NSTextView, candidates: [String], row: Int,
+                                     prefix: String = "", suffix: String = "",
+                                     file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(controller.inputState, .selecting, file: file, line: line)
+        guard candidates.indices.contains(row),
+              case .selecting(let current, let selectedRow) = controller.segmentsManager.getCurrentCandidateWindow(inputState: controller.inputState) else {
+            return XCTFail("選択中の候補がありません", file: file, line: line)
+        }
+        XCTAssertEqual(current.map(\.text), candidates, file: file, line: line)
+        XCTAssertEqual(selectedRow, row, file: file, line: line)
+        XCTAssertEqual(view.string, prefix + candidates[row] + suffix, file: file, line: line)
+        XCTAssertEqual(view.markedRange(), NSRange(location: 0, length: view.string.utf16.count), file: file, line: line)
+
+        let first = (row / 10) * 10
+        let visibleCandidates = Array(candidates[first..<min(first + 10, candidates.count)])
+        let panel = controller.candidatesViewController
+        panel.view.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(panel.tableView, file: file, line: line)
+        XCTAssertFalse(panel.footerTextField.isHidden, file: file, line: line)
+        let pageCount = (candidates.count + 9) / 10
+        XCTAssertEqual(panel.footerTextField.stringValue, "\(first / 10 + 1) / \(pageCount) ページ  ·  全 \(candidates.count) 件",
+                       file: file, line: line)
+        XCTAssertEqual(table.numberOfRows, visibleCandidates.count, file: file, line: line)
+        XCTAssertEqual(table.selectedRow, row - first, file: file, line: line)
+        let visibleRect = table.visibleRect
+        XCTAssertEqual(table.rows(in: visibleRect), NSRange(location: 0, length: visibleCandidates.count), file: file, line: line)
+        for (localRow, candidate) in visibleCandidates.enumerated() {
+            guard localRow < table.numberOfRows else { break }
+            let bounds = table.rect(ofRow: localRow)
+            XCTAssertGreaterThanOrEqual(bounds.minY, visibleRect.minY - 0.5, file: file, line: line)
+            XCTAssertLessThanOrEqual(bounds.maxY, visibleRect.maxY + 0.5, file: file, line: line)
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: localRow, makeIfNecessary: true) as? CandidateTableCellView,
+                                     file: file, line: line)
+            XCTAssertEqual(cell.candidateTextField.stringValue, "\((localRow + 1) % 10). \(candidate)", file: file, line: line)
         }
     }
 
@@ -203,6 +259,117 @@ final class InputFieldTests: XCTestCase {
             XCTAssertFalse(view.hasMarkedText())
             XCTAssertEqual(view.selectedRange(), NSRange(location: 2, length: 0))
             XCTAssertEqual(controller.inputState, .none)
+        }
+    }
+
+    func testCandidatePagesStopAtEndsAndRestorePositionAfterShortPage() throws {
+        try withField(cycleCandidates: false) { controller, view in
+            let candidates = try openKanjiCandidates(controller)
+            guard candidates.count > 10, candidates.count % 10 != 0 else {
+                return XCTFail("かんじの変換候補に端数ページがありません: \(candidates.count) 件")
+            }
+            let lastRow = candidates.count - 1
+            let lastPageStart = (lastRow / 10) * 10
+
+            try press(controller, 49, " ", modifiers: .shift)
+            try assertCandidatePage(controller, view, candidates: candidates, row: 0)
+            for _ in 0..<9 { try press(controller, 49, " ") }
+            try assertCandidatePage(controller, view, candidates: candidates, row: 9)
+            try press(controller, 116, "\u{F72C}")
+            try assertCandidatePage(controller, view, candidates: candidates, row: 9)
+            try press(controller, 49, " ")
+            try assertCandidatePage(controller, view, candidates: candidates, row: 10)
+
+            try press(controller, 116, "\u{F72C}")
+            try assertCandidatePage(controller, view, candidates: candidates, row: 0)
+            for _ in 0..<9 { try press(controller, 49, " ") }
+            for first in stride(from: 10, through: lastPageStart, by: 10) {
+                try press(controller, 121, "\u{F72D}")
+                try assertCandidatePage(controller, view, candidates: candidates, row: min(first + 9, lastRow))
+            }
+            try press(controller, 121, "\u{F72D}")
+            try assertCandidatePage(controller, view, candidates: candidates, row: lastRow)
+            try press(controller, 116, "\u{F72C}")
+            try assertCandidatePage(controller, view, candidates: candidates, row: lastPageStart - 1)
+            try press(controller, 121, "\u{F72D}")
+            try press(controller, 49, " ")
+            try assertCandidatePage(controller, view, candidates: candidates, row: lastRow)
+
+            try press(controller, 29, "0")
+            try assertCandidatePage(controller, view, candidates: candidates, row: lastRow)
+            try press(controller, 18, "1")
+            XCTAssertEqual(view.string, candidates[lastPageStart])
+            XCTAssertFalse(view.hasMarkedText())
+            XCTAssertEqual(controller.inputState, .none)
+        }
+    }
+
+    func testCandidateNavigationCyclesWithoutAddingCharacterStyles() throws {
+        try withField { controller, view in
+            let candidates = try openKanjiCandidates(controller)
+            guard candidates.count > 10 else { return XCTFail("かんじの変換候補が1ページに収まっています") }
+            let lastRow = candidates.count - 1
+            let lastPageStart = (lastRow / 10) * 10
+
+            try press(controller, 116, "\u{F72C}")
+            try assertCandidatePage(controller, view, candidates: candidates, row: lastPageStart)
+            try press(controller, 121, "\u{F72D}")
+            try assertCandidatePage(controller, view, candidates: candidates, row: 0)
+            try press(controller, 49, " ", modifiers: .shift)
+            try assertCandidatePage(controller, view, candidates: candidates, row: lastRow)
+            try press(controller, 49, " ")
+            try assertCandidatePage(controller, view, candidates: candidates, row: 0)
+
+            try press(controller, 49, " ", modifiers: [.control, .shift])
+            XCTAssertEqual(controller.candidatesViewController.candidates.first?.displayContext.annotationText, "英数")
+            XCTAssertEqual(view.string, "kanji")
+            XCTAssertTrue(view.hasMarkedText())
+        }
+    }
+
+    func testNumberRowAndKeypadZeroCommitTheTenthCandidateOnTheCurrentPage() throws {
+        let zeroKeys: [(UInt16, NSEvent.ModifierFlags)] = [(29, []), (82, .numericPad)]
+        for (code, modifiers) in zeroKeys {
+            try withField { controller, view in
+                let candidates = try openKanjiCandidates(controller)
+                guard candidates.count >= 20 else { return XCTFail("かんじの変換候補に第2ページの10行目がありません") }
+                try press(controller, 49, " ", modifiers: .option)
+                try assertCandidatePage(controller, view, candidates: candidates, row: 10)
+                try press(controller, code, "0", modifiers: modifiers)
+                XCTAssertEqual(view.string, candidates[19])
+                XCTAssertFalse(view.hasMarkedText())
+                XCTAssertEqual(controller.inputState, .none)
+            }
+        }
+    }
+
+    func testCandidatePagingChangesOnlyTheFocusedClause() throws {
+        try withField(cycleCandidates: false) { controller, view in
+            controller.rendersCandidates = true
+            for _ in 0..<3 { try press(controller, 44, "/") }
+            try typeKanji(controller)
+            for _ in 0..<3 { try press(controller, 44, "/") }
+            try press(controller, 49, " ")
+            let entirePreview = view.string
+            let prefix = String(entirePreview.prefix(3))
+            let suffix = String(entirePreview.suffix(3))
+            XCTAssertTrue(prefix.allSatisfy { "・･".contains($0) })
+            XCTAssertTrue(suffix.allSatisfy { "・･".contains($0) })
+            try press(controller, 124, "\u{F703}", modifiers: .shift)
+            XCTAssertEqual(view.string, entirePreview)
+            try press(controller, 49, " ")
+            guard case .selecting(let candidates, _) = controller.segmentsManager.getCurrentCandidateWindow(inputState: controller.inputState),
+                  candidates.count > 10 else {
+                return XCTFail("中央の文節に複数ページの候補がありません")
+            }
+            XCTAssertTrue(candidates.allSatisfy { $0.data.map(\.ruby).joined() == "カンジ" })
+            let texts = candidates.map(\.text)
+            try assertCandidatePage(controller, view, candidates: texts, row: 0, prefix: prefix, suffix: suffix)
+            try press(controller, 121, "\u{F72D}")
+            try assertCandidatePage(controller, view, candidates: texts, row: 10, prefix: prefix, suffix: suffix)
+            try press(controller, 36, "\r")
+            XCTAssertEqual(view.string, prefix + texts[10] + suffix)
+            XCTAssertFalse(view.hasMarkedText())
         }
     }
 

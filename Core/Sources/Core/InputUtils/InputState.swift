@@ -25,6 +25,16 @@ public enum InputState: Sendable, Hashable {
         if event.modifierFlags.contains(.command) {
             return (.fallthrough, .fallthrough)
         }
+        if self == .selecting, inputLanguage == .japanese {
+            if event.keyCode == 49, event.modifierFlags == [.control, .shift], case .unknown = userAction {
+                return (.showCharacterStyleCandidates, .fallthrough)
+            }
+            // テンキーは候補一覧の中だけ数字ショートカットにする。通常入力時の幅設定は維持する。
+            if event.modifierFlags.isEmpty, case .input = userAction,
+               let digit = Self.keypadDigits[event.keyCode] {
+                return (.selectNumberCandidate(digit), .basedOnSubmitCandidate(ifIsEmpty: .none, ifIsNotEmpty: .previewing))
+            }
+        }
         if keyOperationStyle == .atok, inputLanguage == .japanese,
            let result = atok.action(for: event, userAction, state: self) {
             return result
@@ -420,4 +430,8 @@ public enum InputState: Sendable, Hashable {
             }
         }
     }
+
+    private static let keypadDigits: [UInt16: Int] = [
+        82: 0, 83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9
+    ]
 }

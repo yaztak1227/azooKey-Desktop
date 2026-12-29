@@ -5,13 +5,20 @@ import KanaKanjiConverterModule
 protocol CandidatesViewControllerDelegate: AnyObject {
     func candidateSubmitted()
     func candidateSelectionChanged(_ row: Int)
+    func candidateClicked(_ row: Int)
+    func candidatePageRequested(_ delta: Int)
+}
+
+extension CandidatesViewControllerDelegate {
+    func candidateClicked(_ row: Int) {}
+    func candidatePageRequested(_ delta: Int) {}
 }
 
 class CandidatesViewController: BaseCandidateViewController {
-    private static let pageSize = 10
     weak var delegate: (any CandidatesViewControllerDelegate)?
-    private var showedRows: ClosedRange = 0...9
+    private(set) var page = CandidatePage(count: 0, selection: 0)
     var showCandidateIndex = false
+    var allowsPageScroll = false
     private var detailsHidden = false
     private(set) var detailsPane: DictionaryDetailsPane?
 
@@ -55,25 +62,40 @@ class CandidatesViewController: BaseCandidateViewController {
         return String(prefix) + (prefix.count < text.count ? "…" : "")
     }
 
+    override func loadView() {
+        super.loadView()
+        self.footerTextField.isHidden = true
+        if let table = self.tableView as? CandidateTableView {
+            table.onRowClick = { [weak self] row in
+                guard let self, self.showCandidateIndex, self.candidates.indices.contains(row),
+                      self.view.window?.isVisible == true else { return }
+                self.delegate?.candidateClicked(self.page.range.lowerBound + row)
+            }
+            table.onPageScroll = { [weak self] delta in
+                guard let self, self.allowsPageScroll, self.page.pageCount > 1,
+                      self.view.window?.isVisible == true else { return }
+                self.delegate?.candidatePageRequested(delta)
+            }
+        }
+    }
+
     override func updateCandidatePresentations(_ candidates: [CandidatePresentation], selectionIndex: Int?, cursorLocation: CGPoint) {
-        self.showedRows = selectionIndex == nil ? 0...9 : self.showedRows
+        self.page = CandidatePage(count: candidates.count, selection: selectionIndex ?? 0)
+        let pageCandidates = Array(candidates[page.range])
+        let localSelection = selectionIndex.flatMap { page.range.contains($0) ? $0 - page.range.lowerBound : nil }
+        self.footerHeightConstraint.constant = allowsPageScroll ? 24 : 0
+        self.footerTextField.isHidden = !allowsPageScroll
+        self.footerTextField.stringValue = "\(page.pageNumber) / \(page.pageCount) ページ  ·  全 \(candidates.count) 件"
         super.updateCandidatePresentations(
-            candidates,
-            selectionIndex: selectionIndex,
+            pageCandidates,
+            selectionIndex: localSelection,
             cursorLocation: cursorLocation
         )
     }
 
     override internal func updateSelectionCallback(_ row: Int, notifySelectionChange: Bool) {
         if notifySelectionChange {
-            delegate?.candidateSelectionChanged(row)
-        }
-
-        if !self.showedRows.contains(row) {
-            let firstRow = (row / Self.pageSize) * Self.pageSize
-            self.showedRows = firstRow...(firstRow + Self.pageSize - 1)
-            self.tableView.scrollRowToVisible(min(self.showedRows.upperBound, self.candidates.count - 1))
-            self.tableView.scrollRowToVisible(firstRow)
+            delegate?.candidateSelectionChanged(page.range.lowerBound + row)
         }
     }
 
@@ -81,22 +103,21 @@ class CandidatesViewController: BaseCandidateViewController {
         let candidate = self.candidates[row].candidate
         let annotationText = self.annotation(self.candidates[row])
         cell.toolTip = self.candidates[row].displayContext.dictionaryComment
-        let isWithinShowedRows = self.showedRows.contains(row)
-        let displayIndex = row - self.showedRows.lowerBound + 1 // showedRowsの下限からの相対的な位置
+        let displayIndex = row + 1
         let shortcut = displayIndex == 10 ? 0 : displayIndex
         let displayText: String
 
-        if isWithinShowedRows && self.showCandidateIndex {
+        if self.showCandidateIndex {
             displayText = "\(shortcut). " + candidate.text
         } else {
-            displayText = candidate.text // showedRowsの範囲外では番号を付けない
+            displayText = candidate.text
         }
 
         // 数字部分と候補部分を別々に設定
         let attributedString = NSMutableAttributedString(string: displayText)
         let numberRange = (displayText as NSString).range(of: "\(shortcut).")
 
-        if isWithinShowedRows && self.showCandidateIndex && numberRange.location != NSNotFound {
+        if self.showCandidateIndex && numberRange.location != NSNotFound {
             attributedString.addAttributes([
                 .font: NSFont.monospacedSystemFont(ofSize: 8, weight: .regular),
                 .foregroundColor: currentSelectedRow == row ? NSColor.white : NSColor.gray,
@@ -122,45 +143,21 @@ class CandidatesViewController: BaseCandidateViewController {
         }
     }
 
-    func selectCandidatePage(_ count: Int) -> Int? {
-        guard !self.candidates.isEmpty else {
-            return nil
-        }
-        let lastPage = ((self.candidates.count - 1) / Self.pageSize) * Self.pageSize
-        let firstRow = min(max(0, self.showedRows.lowerBound + count * Self.pageSize), lastPage)
-        let position = max(0, self.currentSelectedRow - self.showedRows.lowerBound)
-        let row = min(firstRow + position, self.candidates.count - 1)
-        guard row != self.currentSelectedRow else {
-            return row
-        }
-        self.showedRows = firstRow...(firstRow + Self.pageSize - 1)
-        self.tableView.scrollRowToVisible(min(self.showedRows.upperBound, self.candidates.count - 1))
-        self.tableView.scrollRowToVisible(self.showedRows.lowerBound)
-        self.updateSelection(to: row, notifySelectionChange: false)
-        return row
-    }
-
-    func getNumberCandidate(num: Int) -> Int? {
-        guard (0...9).contains(num) else { return nil }
-        let row = self.showedRows.lowerBound + (num == 0 ? 9 : num - 1)
-        return self.candidates.indices.contains(row) ? row : nil
-    }
-
     func hide() {
         self.detailsHidden = false
         self.detailsPane?.dismiss()
         self.currentSelectedRow = -1
-        self.showedRows = 0...9
+        self.page = CandidatePage(count: 0, selection: 0)
     }
 
     override var numberOfVisibleRows: Int {
-        min(Self.pageSize, self.tableView.numberOfRows)
+        self.tableView.numberOfRows
     }
 
     override func getWindowWidth(maxContentWidth: CGFloat) -> CGFloat {
         let notes = candidates.compactMap { annotation($0) }
         let extra = notes.isEmpty ? 0 : getMaxTextWidth(candidates: notes, font: .systemFont(ofSize: 12)) + 16
-        return maxContentWidth + (showCandidateIndex ? 48 : 24) + extra
+        return max(190, maxContentWidth + (showCandidateIndex ? 48 : 24) + extra)
     }
 }
 

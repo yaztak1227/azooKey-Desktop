@@ -9,12 +9,23 @@ import XCTest
 final class CandidateSelectionFeedbackTests: XCTestCase {
     private final class DelegateSpy: CandidatesViewControllerDelegate {
         var selectedRows: [Int] = []
+        var clickedRows: [Int] = []
 
         func candidateSubmitted() {}
 
         func candidateSelectionChanged(_ row: Int) {
             selectedRows.append(row)
         }
+
+        func candidateClicked(_ row: Int) {
+            clickedRows.append(row)
+        }
+    }
+
+    private final class CandidateWindowStub: NSWindow {
+        var reportsVisible = false
+
+        override var isVisible: Bool { reportsVisible }
     }
 
     func testDetailMarkdownIsStyledWithoutActiveLinks() throws {
@@ -79,7 +90,7 @@ final class CandidateSelectionFeedbackTests: XCTestCase {
         XCTAssertTrue(pane.isVisible)
         let field = try XCTUnwrap(pane.scrollView.documentView as? NSTextField)
         XCTAssertEqual(field.stringValue, DictionaryMarkdown.render(markdown).string)
-        XCTAssertEqual(controller.candidates[row].displayContext.dictionaryComment, word.hint)
+        XCTAssertEqual(controller.candidates[controller.currentSelectedRow].displayContext.dictionaryComment, word.hint)
         XCTAssertEqual(manager.commitMarkedText(inputState: .selecting, learn: false), word.word)
     }
 
@@ -188,72 +199,104 @@ final class CandidateSelectionFeedbackTests: XCTestCase {
         XCTAssertEqual(controller.visibleDetails, "## 紹介\n" + long)
     }
 
-    func testPageNavigationMovesTenCandidatesAndUpdatesNumberShortcuts() {
+    func testRenderingPageUsesOnlyItsCandidatesAndNumbers() {
         let controller = CandidatesViewController()
+        controller.showCandidateIndex = true
+        controller.allowsPageScroll = true
         _ = controller.view
-        controller.updateCandidatePresentations(
-            (1...21).map {
-                CandidatePresentation(candidate: Candidate(text: "候補\($0)", value: 0, composingCount: .surfaceCount(0), lastMid: 0, data: []))
-            },
-            selectionIndex: 2,
-            cursorLocation: .zero
-        )
+        let items = (1...22).map {
+            CandidatePresentation(candidate: Candidate(text: "候補\($0)", value: 0, composingCount: .surfaceCount(0), lastMid: 0, data: []))
+        }
+        let cell = CandidateTableCellView(frame: .zero)
 
-        XCTAssertEqual(controller.selectCandidatePage(1), 12)
-        XCTAssertEqual(controller.getSelectedCandidate()?.text, "候補13")
-        XCTAssertEqual(controller.getNumberCandidate(num: 1), 10)
-        XCTAssertEqual(controller.getNumberCandidate(num: 9), 18)
-        XCTAssertEqual(controller.getNumberCandidate(num: 0), 19)
+        controller.updateCandidatePresentations(items, selectionIndex: 9, cursorLocation: .zero)
+        XCTAssertEqual(controller.tableView.numberOfRows, 10)
+        XCTAssertEqual(controller.tableView.selectedRow, 9)
+        XCTAssertFalse(controller.footerTextField.isHidden)
+        XCTAssertEqual(controller.footerTextField.stringValue, "1 / 3 ページ  ·  全 22 件")
+        controller.configureCellView(cell, forRow: 9)
+        XCTAssertEqual(cell.candidateTextField.stringValue, "0. 候補10")
 
-        XCTAssertEqual(controller.selectCandidatePage(-1), 2)
-        XCTAssertEqual(controller.getSelectedCandidate()?.text, "候補3")
-        XCTAssertEqual(controller.getNumberCandidate(num: 1), 0)
+        controller.updateCandidatePresentations(items, selectionIndex: 10, cursorLocation: .zero)
+        XCTAssertEqual(controller.tableView.numberOfRows, 10)
+        XCTAssertEqual(controller.tableView.selectedRow, 0)
+        controller.configureCellView(cell, forRow: 0)
+        XCTAssertEqual(cell.candidateTextField.stringValue, "1. 候補11")
+
+        controller.updateCandidatePresentations(items, selectionIndex: 21, cursorLocation: .zero)
+        XCTAssertEqual(controller.tableView.numberOfRows, 2)
+        XCTAssertEqual(controller.tableView.selectedRow, 1)
+        XCTAssertEqual(controller.footerTextField.stringValue, "3 / 3 ページ  ·  全 22 件")
+        XCTAssertEqual(controller.candidates.map { $0.candidate.text }, ["候補21", "候補22"])
+        controller.configureCellView(cell, forRow: 0)
+        XCTAssertEqual(cell.candidateTextField.stringValue, "1. 候補21")
+        controller.configureCellView(cell, forRow: 1)
+        XCTAssertEqual(cell.candidateTextField.stringValue, "2. 候補22")
+
+        controller.allowsPageScroll = false
+        controller.updateCandidatePresentations(Array(items.prefix(1)), selectionIndex: 0, cursorLocation: .zero)
+        XCTAssertTrue(controller.footerTextField.isHidden)
+        XCTAssertEqual(controller.footerHeightConstraint.constant, 0)
     }
 
-    func testPageNavigationStopsAtTheFirstAndLastCandidates() {
+    func testClickOnSecondPageReportsAbsoluteRow() throws {
         let controller = CandidatesViewController()
-        _ = controller.view
+        let delegate = DelegateSpy()
+        controller.delegate = delegate
+        controller.showCandidateIndex = true
+        let window = CandidateWindowStub(contentRect: NSRect(x: 0, y: 0, width: 220, height: 100),
+                                         styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentViewController = controller
         controller.updateCandidatePresentations(
             (1...12).map {
                 CandidatePresentation(candidate: Candidate(text: "候補\($0)", value: 0, composingCount: .surfaceCount(0), lastMid: 0, data: []))
             },
-            selectionIndex: 0,
+            selectionIndex: 10,
             cursorLocation: .zero
         )
+        controller.view.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(controller.tableView)
+        let rowBounds = table.rect(ofRow: 1)
+        let location = table.convert(NSPoint(x: rowBounds.midX, y: rowBounds.midY), to: nil)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
+                                                    timestamp: 1, windowNumber: 0, context: nil,
+                                                    eventNumber: 0, clickCount: 1, pressure: 1))
 
-        XCTAssertEqual(controller.selectCandidatePage(-1), 0)
-        XCTAssertEqual(controller.getSelectedCandidate()?.text, "候補1")
-        XCTAssertEqual(controller.selectCandidatePage(1), 10)
-        XCTAssertEqual(controller.selectCandidatePage(1), 10)
-        controller.selectNextCandidate()
-        XCTAssertEqual(controller.getSelectedCandidate()?.text, "候補12")
-        XCTAssertEqual(controller.getNumberCandidate(num: 1), 10)
-        XCTAssertNil(controller.getNumberCandidate(num: 9))
-        XCTAssertNil(controller.getNumberCandidate(num: 0))
+        table.mouseDown(with: click)
+        XCTAssertEqual(delegate.clickedRows, [])
+        // Exercise the visibility check without ordering or focusing an NSWindow.
+        window.reportsVisible = true
+        table.mouseDown(with: click)
+        window.reportsVisible = false
+        XCTAssertEqual(delegate.clickedRows, [11])
+        XCTAssertFalse(window.isKeyWindow)
     }
 
-    func testMovingPastLastVisibleCandidateShowsNextNumberedPage() {
-        let controller = CandidatesViewController()
-        controller.showCandidateIndex = true
-        _ = controller.view
-        controller.updateCandidatePresentations(
-            (1...21).map {
-                CandidatePresentation(candidate: Candidate(text: "候補\($0)", value: 0, composingCount: .surfaceCount(0), lastMid: 0, data: []))
-            },
-            selectionIndex: 9,
-            cursorLocation: .zero
-        )
-        let lastCell = CandidateTableCellView(frame: .zero)
-        controller.configureCellView(lastCell, forRow: 9)
-        XCTAssertTrue(lastCell.candidateTextField.stringValue.hasPrefix("0. "))
+    func testTrackpadChangesPageOncePerGestureAndIgnoresMomentum() throws {
+        let table = CandidateTableView(frame: .zero)
+        var directions: [Int] = []
+        table.onPageScroll = { directions.append($0) }
 
-        controller.selectNextCandidate()
-        XCTAssertEqual(controller.currentSelectedRow, 10)
-        XCTAssertEqual(controller.getNumberCandidate(num: 1), 10)
-        XCTAssertEqual(controller.getNumberCandidate(num: 0), 19)
-        let firstCell = CandidateTableCellView(frame: .zero)
-        controller.configureCellView(firstCell, forRow: 10)
-        XCTAssertTrue(firstCell.candidateTextField.stringValue.hasPrefix("1. "))
+        func scroll(_ delta: Int32, phase: CGScrollPhase? = nil,
+                    momentum: CGMomentumScrollPhase = .none, at time: UInt64) throws {
+            let raw = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                            wheel1: delta, wheel2: 0, wheel3: 0))
+            raw.timestamp = time
+            raw.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase?.rawValue ?? 0))
+            raw.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue))
+            let event = try XCTUnwrap(NSEvent(cgEvent: raw))
+            if momentum != .none { XCTAssertFalse(event.momentumPhase.isEmpty) }
+            table.scrollWheel(with: event)
+        }
+
+        try scroll(-120, phase: .began, at: 1_000_000_000)
+        XCTAssertEqual(directions, [1])
+        try scroll(-120, phase: .changed, at: 2_000_000_000)
+        try scroll(0, phase: .ended, at: 3_000_000_000)
+        try scroll(-120, momentum: .begin, at: 4_000_000_000)
+        XCTAssertEqual(directions, [1])
+        try scroll(120, phase: .began, at: 5_000_000_000)
+        XCTAssertEqual(directions, [1, -1])
     }
 
     func testRenderingSelectionDoesNotNotifySelectionDelegate() {
@@ -275,23 +318,22 @@ final class CandidateSelectionFeedbackTests: XCTestCase {
         XCTAssertEqual(delegate.selectedRows, [], "描画による選択更新をユーザー操作として通知してはいけない")
     }
 
-    func testUserDrivenSelectionNotifiesSelectionDelegateOnce() {
+    func testUserDrivenSelectionNotifiesDelegateWithAbsoluteRow() {
         let controller = CandidatesViewController()
         let delegate = DelegateSpy()
         controller.delegate = delegate
         _ = controller.view
         controller.updateCandidatePresentations(
-            [
-                CandidatePresentation(candidate: Candidate(text: "候補1", value: 0, composingCount: .surfaceCount(0), lastMid: 0, data: [])),
-                CandidatePresentation(candidate: Candidate(text: "候補2", value: 0, composingCount: .surfaceCount(0), lastMid: 0, data: []))
-            ],
-            selectionIndex: 0,
+            (1...12).map {
+                CandidatePresentation(candidate: Candidate(text: "候補\($0)", value: 0, composingCount: .surfaceCount(0), lastMid: 0, data: []))
+            },
+            selectionIndex: 10,
             cursorLocation: .zero
         )
 
         controller.selectNextCandidate()
 
         XCTAssertEqual(controller.currentSelectedRow, 1)
-        XCTAssertEqual(delegate.selectedRows, [1])
+        XCTAssertEqual(delegate.selectedRows, [11])
     }
 }

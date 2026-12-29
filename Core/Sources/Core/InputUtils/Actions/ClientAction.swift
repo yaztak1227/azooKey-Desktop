@@ -42,6 +42,7 @@ public enum ClientAction {
     case selectNextCandidate
     case selectPrevCandidate
     case selectCandidatePage(Int)
+    case showCharacterStyleCandidates
     case selectNumberCandidate(Int)
 
     case selectInputLanguage(InputLanguage)

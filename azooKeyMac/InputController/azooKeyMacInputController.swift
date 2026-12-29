@@ -3,6 +3,11 @@ import Core
 import InputMethodKit
 import KanaKanjiConverterModuleWithDefaultDictionary
 
+private final class PassiveCandidatePanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 @objc(azooKeyMacInputController)
 class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // swiftlint:disable:this type_name
     var segmentsManager: SegmentsManager
@@ -45,13 +50,16 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     var liveConversionEnabled: Bool {
         Config.LiveConversion().value
     }
+    private var isDisplayingDebugCandidates: Bool {
+        self.inputState == .selecting && self.segmentsManager.shouldShowDebugCandidateWindow
+    }
 
     var appMenu: NSMenu
     var liveConversionToggleMenuItem: NSMenuItem
     var transformSelectedTextMenuItem: NSMenuItem
 
     private var candidatesWindow: NSWindow
-    private var candidatesViewController: CandidatesViewController
+    private(set) var candidatesViewController: CandidatesViewController
 
     private var predictionWindow: NSWindow
     private var predictionViewController: PredictionCandidatesViewController
@@ -73,9 +81,18 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     // ピン留めプロンプトのキャッシュ（パフォーマンス向上のため）
     private var pinnedPromptsCache: [PromptHistoryItem] = []
 
-    private static func makeCandidateWindow(contentViewController: NSViewController) -> NSWindow {
-        let window = NSWindow(contentViewController: contentViewController)
-        window.styleMask = [.borderless]
+    private static func makeCandidateWindow(contentViewController: NSViewController, clickable: Bool = false) -> NSWindow {
+        let window: NSWindow
+        if clickable {
+            let panel = PassiveCandidatePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                              backing: .buffered, defer: false)
+            panel.becomesKeyOnlyIfNeeded = true
+            panel.contentViewController = contentViewController
+            window = panel
+        } else {
+            window = NSWindow(contentViewController: contentViewController)
+            window.styleMask = [.borderless]
+        }
         window.level = .popUpMenu
 
         // Chromium 系アプリの deadlock 回避のため、初期化時に client への
@@ -171,7 +188,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         self.predictionViewController = predictionViewController
         self.replaceSuggestionsViewController = replaceSuggestionsViewController
 
-        self.candidatesWindow = Self.makeCandidateWindow(contentViewController: candidatesViewController)
+        self.candidatesWindow = Self.makeCandidateWindow(contentViewController: candidatesViewController, clickable: true)
         self.predictionWindow = Self.makeCandidateWindow(contentViewController: predictionViewController)
         self.replaceSuggestionWindow = Self.makeCandidateWindow(contentViewController: replaceSuggestionsViewController)
 
@@ -598,6 +615,21 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     // この種のコードは複雑にしかならないので、lintを無効にする
     // swiftlint:disable:next cyclomatic_complexity
     @MainActor func handleClientAction(_ clientAction: ClientAction, clientActionCallback: ClientActionCallback, client: IMKTextInput) -> Bool {
+        // Debug rows are log entries, not conversion candidates. Do not let a commit
+        // action (including ATOK Return) commit the ordinary candidate behind them.
+        if self.isDisplayingDebugCandidates {
+            switch clientAction {
+            case .selectNumberCandidate, .submitSelectedCandidate, .submitFirstClause,
+                 .commitMarkedText, .commitWithoutLearning,
+                 .commitMarkedTextAndAppendToMarkedText, .commitMarkedTextAndAppendPieceToMarkedText,
+                 .submitHiraganaCandidate, .submitKatakanaCandidate, .submitHankakuKatakanaCandidate,
+                 .submitFullWidthRomanCandidate, .submitHalfWidthRomanCandidate,
+                 .submitSelectedCandidateAndEnterUnicodeInputMode:
+                return true
+            default:
+                break
+            }
+        }
         // return only false
         switch clientAction {
         case .showCandidateWindow:
@@ -702,16 +734,12 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         case .selectNextCandidate:
             self.segmentsManager.requestSelectingNextCandidate()
         case .selectCandidatePage(let count):
-            if count < 0, self.candidatesViewController.getNumberCandidate(num: 1) == 0 {
-                self.segmentsManager.requestSelectingAdditionalCandidates()
-            } else if let row = self.candidatesViewController.selectCandidatePage(count) {
-                self.segmentsManager.requestSelectingRow(row)
-            }
+            self.segmentsManager.requestSelectingPage(count)
+        case .showCharacterStyleCandidates:
+            self.segmentsManager.requestSelectingAdditionalCandidates()
         case .selectNumberCandidate(let num):
-            guard let row = self.candidatesViewController.getNumberCandidate(num: num) else { return true }
-            self.segmentsManager.requestSelectingRow(row)
+            guard self.segmentsManager.requestSelectingNumber(num) else { return true }
             self.submitSelectedCandidate()
-            self.segmentsManager.requestResettingSelection()
         case .submitHiraganaCandidate:
             self.submitCandidate(self.segmentsManager.getModifiedRubyCandidate(inputState: self.inputState) {
                 $0.toHiragana()
@@ -879,10 +907,15 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             }
         }
         self.client().attributes(forCharacterIndex: anchor, lineHeightRectangle: &rect)
-        self.candidatesViewController.showCandidateIndex = self.inputState == .selecting
+        self.candidatesViewController.showCandidateIndex = self.inputState == .selecting && !self.isDisplayingDebugCandidates
+        self.candidatesViewController.allowsPageScroll = self.inputState == .selecting
         self.candidatesViewController.updateCandidatePresentations(presentations, selectionIndex: index, cursorLocation: rect.origin)
+        #if AZOOKEY_ISOLATED_TESTS
+        self.candidatesViewController.view.layoutSubtreeIfNeeded()
+        #else
         self.candidatesWindow.orderFront(nil)
         self.candidatesViewController.refreshDetailsPane()
+        #endif
     }
 
     func refreshPredictionWindow() {
@@ -1290,6 +1323,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
 
     @MainActor
     func submitSelectedCandidate() {
+        guard !self.isDisplayingDebugCandidates else { return }
         if let candidate = self.segmentsManager.firstClauseToCommit(in: .selecting) {
             self.submitCandidate(candidate)
             self.segmentsManager.requestResettingSelection()
@@ -1298,8 +1332,31 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
 }
 
 extension azooKeyMacInputController: CandidatesViewControllerDelegate {
+    func candidateClicked(_ row: Int) {
+        Task { @MainActor in
+            guard self.inputState == .selecting, !self.isDisplayingDebugCandidates, self.candidatesWindow.isVisible,
+                  self.candidatesViewController.page.range.contains(row) else { return }
+            self.segmentsManager.requestSelectingRow(row)
+            self.submitSelectedCandidate()
+            self.inputState = self.segmentsManager.isEmpty ? .none : .previewing
+            self.refreshMarkedText()
+            self.refreshCandidateWindow()
+            self.refreshPredictionWindow()
+        }
+    }
+
+    func candidatePageRequested(_ delta: Int) {
+        Task { @MainActor in
+            guard self.inputState == .selecting, self.candidatesWindow.isVisible else { return }
+            self.segmentsManager.requestSelectingPage(delta)
+            self.refreshMarkedText()
+            self.refreshCandidateWindow()
+        }
+    }
+
     func candidateSubmitted() {
         Task { @MainActor in
+            guard !self.isDisplayingDebugCandidates else { return }
             self.submitSelectedCandidate()
             self.inputState = self.segmentsManager.isEmpty ? .none : .previewing
             self.refreshMarkedText()

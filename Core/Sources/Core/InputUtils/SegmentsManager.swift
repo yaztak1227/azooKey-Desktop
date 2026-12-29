@@ -155,13 +155,17 @@ public final class SegmentsManager {
     }
     private var rawCandidates: ConversionResult? {
         didSet {
+            self.restrictedRawCandidates = self.rawCandidates.map(self.restrictToFocusedReading)
             self.clauses = nil
             self.liveSelectionCandidates = nil
             self.predictionChoices = nil
             self.atokPredictions = []
             self.manuallySelectedCandidate = false
+            self.selectionIndex = nil
+            self.preferredPageRow = nil
         }
     }
+    private var restrictedRawCandidates: [Candidate]?
     private var predictionChoices: [Candidate]?
     private var atokPredictions: [Candidate] = []
     public var isSelectingPrediction: Bool { self.predictionChoices != nil }
@@ -179,6 +183,8 @@ public final class SegmentsManager {
     }
 
     private var selectionIndex: Int?
+    /// Row requested before landing on a short final page.
+    private var preferredPageRow: Int?
     private var manuallySelectedCandidate = false
     private var didExperienceSegmentEdition = false
     private var lastOperation: Operation = .other
@@ -186,11 +192,11 @@ public final class SegmentsManager {
 
     private var isShowingAdditionalCandidates = false
     private var additionalCandidates: [CandidatePresentation] = []
-    private var showingAdditionalCandidateCount = 0
-    private var isFixingAdditionalCandidateTop = false
 
-    private var shouldShowDebugCandidateWindow: Bool = false
+    public private(set) var shouldShowDebugCandidateWindow: Bool = false
     private var debugCandidates: [Candidate] = []
+    private var debugSelectionIndex = 0
+    private var debugPreferredPageRow: Int?
 
     private var replaceSuggestions: [Candidate] = []
     private var suggestSelectionIndex: Int?
@@ -288,6 +294,9 @@ public final class SegmentsManager {
     }
 
     public func appendDebugMessage(_ string: String) {
+        if shouldShowDebugCandidateWindow, !debugCandidates.isEmpty {
+            debugSelectionIndex = min(debugSelectionIndex + 1, 99)
+        }
         self.debugCandidates.insert(
             Candidate(
                 text: string.replacingOccurrences(of: "\n", with: "\\n"),
@@ -874,27 +883,65 @@ public final class SegmentsManager {
         if let liveSelectionCandidates {
             return liveSelectionCandidates
         }
-        guard let rawCandidates else {
-            return nil
-        }
-        if !self.didExperienceSegmentEdition {
-            if rawCandidates.firstClauseResults.contains(where: { self.composingText.isWholeComposingText(composingCount: $0.composingCount) }) {
-                // firstClauseCandidateがmainResultsと同じサイズの場合は、何もしない方が良い
-                return rawCandidates.mainResults
-            } else {
-                // 変換範囲がエディットされていない場合
-                let seenAsFirstClauseResults = rawCandidates.firstClauseResults.mapSet(transform: \.text)
-                return rawCandidates.firstClauseResults + rawCandidates.mainResults.filter {
-                    !seenAsFirstClauseResults.contains($0.text)
-                }
-            }
-        } else {
-            return rawCandidates.mainResults
-        }
+        return restrictedRawCandidates
     }
 
-    private var candidateOffsetByAdditionalCandidates: Int {
-        self.isShowingAdditionalCandidates ? self.showingAdditionalCandidateCount : 0
+    private func restrictToFocusedReading(_ rawCandidates: ConversionResult) -> [Candidate] {
+        // The converter can return several prefix lengths for the same input. Keep the
+        // reading fixed until the user explicitly edits its boundary.
+        var targetCount = self.composingText.convertTargetCursorPosition
+        let nameBoundary = !didExperienceSegmentEdition
+            ? self.continuousNameBoundary(in: self.composingText.convertTarget, candidates: rawCandidates) : nil
+        if !didExperienceSegmentEdition {
+            if let nameBoundary {
+                targetCount = nameBoundary
+            } else if let first = rawCandidates.firstClauseResults.first ?? rawCandidates.mainResults.first {
+                targetCount = self.consumedReadingCount(of: first)
+            }
+        }
+        let pool: [Candidate]
+        if targetCount == self.composingText.convertTarget.count || didExperienceSegmentEdition {
+            pool = rawCandidates.mainResults
+        } else {
+            let seen = rawCandidates.firstClauseResults.mapSet(transform: \.text)
+            pool = rawCandidates.firstClauseResults + rawCandidates.mainResults.filter { !seen.contains($0.text) }
+        }
+        if targetCount == self.composingText.convertTarget.count {
+            return pool.filter { self.composingText.isWholeComposingText(composingCount: $0.composingCount) }
+        }
+        let matching = pool.filter { self.consumedReadingCount(of: $0) == targetCount }
+        guard nameBoundary == targetCount else { return matching }
+        let surnameReading = String(self.composingText.convertTarget.prefix(targetCount))
+        return JapaneseNameCandidates.appending(to: matching, reading: surnameReading,
+                                                composingCount: .surfaceCount(targetCount))
+    }
+
+    /// Preserve a converter-proposed surname boundary when the remainder is a known given name.
+    private func continuousNameBoundary(in reading: String, candidates: ConversionResult) -> Int? {
+        guard reading.count >= 4, JapaneseNameCandidates.entries(for: reading).isEmpty else { return nil }
+        if let first = candidates.mainResults.first,
+           self.composingText.isWholeComposingText(composingCount: first.composingCount),
+           first.data.count == 1, ATOKClauses.isAligned(first, with: reading) {
+            return nil
+        }
+        let proposedSurnames = candidates.firstClauseResults + candidates.mainResults
+        return proposedSurnames.lazy.compactMap { candidate -> Int? in
+            guard candidate.data.count == 1, let word = candidate.data.first,
+                  word.lcid == CIDData.人名姓.cid, word.word == candidate.text else { return nil }
+            let length = self.consumedReadingCount(of: candidate)
+            guard (1..<reading.count).contains(length),
+                  word.ruby.toKatakana() == String(reading.prefix(length)).toKatakana(),
+                  JapaneseNameCandidates.entries(for: String(reading.dropFirst(length))).contains(where: {
+                      $0.lcid == CIDData.人名名.cid
+                  }) else { return nil }
+            return length
+        }.first
+    }
+
+    private func consumedReadingCount(of candidate: Candidate) -> Int {
+        var remaining = self.composingText
+        remaining.prefixComplete(composingCount: candidate.composingCount)
+        return self.composingText.convertTarget.count - remaining.convertTarget.count
     }
 
     private var additionalCandidatesForSelectionIndex: [Candidate] {
@@ -905,10 +952,7 @@ public final class SegmentsManager {
         guard self.isShowingAdditionalCandidates else {
             return []
         }
-        guard self.candidateOffsetByAdditionalCandidates > 0 else {
-            return []
-        }
-        return Array(self.additionalCandidates.suffix(self.candidateOffsetByAdditionalCandidates))
+        return self.additionalCandidates
     }
 
     public var convertTarget: String {
@@ -1384,54 +1428,58 @@ public final class SegmentsManager {
     }
 
     public func requestDebugWindowMode(enabled: Bool) {
+        guard enabled != self.shouldShowDebugCandidateWindow else { return }
         self.shouldShowDebugCandidateWindow = enabled
+        self.debugSelectionIndex = 0
+        self.debugPreferredPageRow = nil
     }
 
     @MainActor
     public func requestSelectingNextCandidate() {
-        self.manuallySelectedCandidate = true
-        if let choices = self.predictionChoices ?? self.postConversion?.choices {
-            self.selectionIndex = ((self.selectionIndex ?? 0) + 1) % choices.count
-            return
-        }
-        self.isFixingAdditionalCandidateTop = false
-        self.selectionIndex = (self.selectionIndex ?? -1) + 1
+        moveSelection(1, byPage: false)
     }
 
     @MainActor
     public func requestSelectingPrevCandidate() {
-        self.manuallySelectedCandidate = true
-        let selectionIndex = self.selectionIndex ?? 0
-        if let choices = self.predictionChoices ?? self.postConversion?.choices {
-            let count = choices.count
-            self.selectionIndex = (selectionIndex + count - 1) % count
-            return
-        }
+        moveSelection(-1, byPage: false)
+    }
 
-        if self.isFixingAdditionalCandidateTop && self.isShowingAdditionalCandidates {
-            if self.candidateOffsetByAdditionalCandidates < self.additionalCandidates.count {
-                self.showingAdditionalCandidateCount += 1
-            }
-            self.selectionIndex = 0
-            return
-        }
+    public func requestSelectingPage(_ delta: Int) {
+        moveSelection(delta, byPage: true)
+    }
 
-        if selectionIndex == 0, !self.isShowingAdditionalCandidates {
-            self.showAdditionalCandidatesIfNeeded()
-            let additionalCount = self.candidateOffsetByAdditionalCandidates
-            if additionalCount > 0 {
-                self.isFixingAdditionalCandidateTop = true
-                self.selectionIndex = 0
-                return
-            }
+    private func moveSelection(_ delta: Int, byPage: Bool) {
+        let debug = shouldShowDebugCandidateWindow
+        let count = debug ? debugCandidates.count : (candidates?.count ?? 0)
+        let current = debug ? debugSelectionIndex : (selectionIndex ?? 0)
+        let page = CandidatePage(count: count, selection: current)
+        guard let target = page.destination(delta: delta, byPage: byPage,
+                                            preferredRow: debug ? debugPreferredPageRow : preferredPageRow,
+                                            cycle: Config.CycleCandidates().value) else { return }
+        if debug {
+            debugSelectionIndex = target.index
+            debugPreferredPageRow = target.preferredRow
+        } else {
+            selectionIndex = target.index
+            preferredPageRow = target.preferredRow
+            manuallySelectedCandidate = true
         }
-        if selectionIndex == 0, self.isShowingAdditionalCandidates, self.candidateOffsetByAdditionalCandidates < self.additionalCandidates.count {
-            self.isFixingAdditionalCandidateTop = true
-            self.showingAdditionalCandidateCount += 1
-            self.selectionIndex = 0
-            return
+    }
+
+    /// Selects a printed number on the current page. Zero means the tenth row.
+    @discardableResult
+    public func requestSelectingNumber(_ number: Int) -> Bool {
+        guard !shouldShowDebugCandidateWindow else { return false }
+        guard let count = self.candidates?.count, count > 0,
+              let index = CandidatePage(count: count, selection: self.selectionIndex ?? 0).row(forNumber: number) else {
+            return false
         }
-        self.selectionIndex = max(0, selectionIndex - 1)
+        if index != (self.selectionIndex ?? 0) {
+            self.selectionIndex = index
+            self.preferredPageRow = index % CandidatePage.size
+            self.manuallySelectedCandidate = true
+        }
+        return true
     }
 
     @MainActor
@@ -1441,17 +1489,22 @@ public final class SegmentsManager {
         guard self.isShowingAdditionalCandidates else {
             return
         }
-        self.showingAdditionalCandidateCount = self.additionalCandidates.count
-        self.isFixingAdditionalCandidateTop = true
         self.selectionIndex = 0
+        self.preferredPageRow = nil
     }
 
     public func requestSelectingRow(_ index: Int) {
-        self.manuallySelectedCandidate = true
-        if self.isFixingAdditionalCandidateTop, index != 0 {
-            self.isFixingAdditionalCandidateTop = false
+        if shouldShowDebugCandidateWindow {
+            guard debugCandidates.indices.contains(index) else { return }
+            debugSelectionIndex = index
+            debugPreferredPageRow = index % CandidatePage.size
+            return
         }
-        self.selectionIndex = max(0, index)
+        guard let count = self.candidates?.count, (0..<count).contains(index) else { return }
+        guard index != (self.selectionIndex ?? 0) else { return }
+        self.manuallySelectedCandidate = true
+        self.selectionIndex = index
+        self.preferredPageRow = index % CandidatePage.size
     }
 
     public func requestSelectingSuggestionRow(_ row: Int) {
@@ -1465,13 +1518,14 @@ public final class SegmentsManager {
     public func requestResettingSelection() {
         self.manuallySelectedCandidate = false
         self.selectionIndex = nil
-        self.isFixingAdditionalCandidateTop = false
+        self.preferredPageRow = nil
         self.resetAdditionalCandidates()
     }
 
     public var selectedCandidate: Candidate? {
-        if let selectionIndex, let candidates, candidates.indices.contains(selectionIndex) {
-            return candidates[selectionIndex]
+        if let candidates, candidates.indices.contains(self.selectionIndex ?? 0),
+           self.selectionIndex != nil || shouldShowCandidateWindow {
+            return candidates[self.selectionIndex ?? 0]
         }
         return nil
     }
@@ -1488,11 +1542,9 @@ public final class SegmentsManager {
             }
         case .selecting:
             if self.shouldShowDebugCandidateWindow {
-                self.selectionIndex = max(0, min(self.selectionIndex ?? 0, debugCandidates.count - 1))
-                return .selecting(debugCandidates, selectionIndex: self.selectionIndex)
+                return .selecting(debugCandidates, selectionIndex: debugCandidates.indices.contains(debugSelectionIndex) ? debugSelectionIndex : nil)
             } else if self.shouldShowCandidateWindow, let candidates, !candidates.isEmpty {
-                self.selectionIndex = max(0, min(self.selectionIndex ?? 0, candidates.count - 1))
-                return .selecting(candidates, selectionIndex: self.selectionIndex)
+                return .selecting(candidates, selectionIndex: self.selectionIndex ?? 0)
             } else {
                 return .hidden
             }
@@ -1619,14 +1671,11 @@ public final class SegmentsManager {
         }
         self.additionalCandidates = candidates
         self.isShowingAdditionalCandidates = true
-        self.showingAdditionalCandidateCount = 1
     }
 
     private func resetAdditionalCandidates() {
         self.isShowingAdditionalCandidates = false
         self.additionalCandidates = []
-        self.showingAdditionalCandidateCount = 0
-        self.isFixingAdditionalCandidateTop = false
     }
 
     @MainActor
@@ -1925,9 +1974,6 @@ public final class SegmentsManager {
 
     public func getCurrentMarkedText(inputState: InputState) -> MarkedText {
         if let clauses, inputState == .previewing || inputState == .selecting {
-            if let index = selectionIndex, let candidates, !candidates.isEmpty {
-                selectionIndex = min(index, candidates.count - 1)
-            }
             let prefix = clauses.prefix
             let focused = self.selectedCandidate?.text ?? clauses.current.choice.text
             return MarkedText(text: [
@@ -1965,15 +2011,15 @@ public final class SegmentsManager {
             }
         case .selecting:
             if let candidates, !candidates.isEmpty {
-                self.selectionIndex = min(self.selectionIndex ?? 0, candidates.count - 1)
+                let index = candidates.indices.contains(self.selectionIndex ?? 0) ? (self.selectionIndex ?? 0) : 0
                 var afterComposingText = self.composingText
-                afterComposingText.prefixComplete(composingCount: candidates[self.selectionIndex!].composingCount)
+                afterComposingText.prefixComplete(composingCount: candidates[index].composingCount)
                 return MarkedText(
                     text: [
-                        .init(content: candidates[self.selectionIndex!].text, focus: .focused),
+                        .init(content: candidates[index].text, focus: .focused),
                         .init(content: afterComposingText.convertTarget, focus: .unfocused)
                     ],
-                    selectionRange: NSRange(location: candidates[self.selectionIndex!].text.utf16.count, length: 0)
+                    selectionRange: NSRange(location: candidates[index].text.utf16.count, length: 0)
                 )
             } else {
                 return MarkedText(text: [.init(content: self.composingText.convertTarget, focus: .none)], selectionRange: .notFound)
