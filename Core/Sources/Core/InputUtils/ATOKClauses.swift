@@ -22,6 +22,39 @@ struct ATOKClauses {
     var focus = 0
     var alternatives: [Candidate] = []
     var isReconversion = false
+    /// A choice belongs to its exact reading range within this conversion session.
+    private var manuallyChosenByRange: [ReadingRange: Candidate] = [:]
+    private var initialChoiceByRange: [ReadingRange: Candidate] = [:]
+
+    private struct ReadingRange: Hashable {
+        let start: Int
+        let reading: String
+    }
+
+    init(parts: [Part], original: Candidate? = nil, isReconversion: Bool = false) {
+        self.parts = parts
+        self.original = original
+        self.isReconversion = isReconversion
+        rememberInitialChoices()
+    }
+
+    mutating func rememberInitialChoices() {
+        var offset = 0
+        for part in parts {
+            let range = ReadingRange(start: offset, reading: part.reading)
+            if initialChoiceByRange[range] == nil { initialChoiceByRange[range] = part.choice }
+            offset += part.reading.count
+        }
+    }
+
+    mutating func rememberManualChoice(_ choice: Candidate) {
+        manuallyChosenByRange[ReadingRange(start: start, reading: current.reading)] = choice
+    }
+
+    func rememberedChoice(start: Int, reading: String) -> Candidate? {
+        let range = ReadingRange(start: start, reading: reading)
+        return manuallyChosenByRange[range] ?? initialChoiceByRange[range]
+    }
 
     var current: Part { parts[focus] }
     var start: Int { parts.prefix(focus).reduce(0) { $0 + $1.reading.count } }

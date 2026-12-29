@@ -16,12 +16,11 @@ import Testing
     let alternative = makeCandidate("には", count: 2)
     let partial = makeCandidate("に", count: 1)
 
-    for first in [alternative, partial] {
-        let candidates = try #require(SegmentsManager.prioritizingLiveCandidate(
-            live, in: [first, live], for: composingText
-        ))
-        #expect(candidates == [live, first])
-    }
+    let candidates = try #require(SegmentsManager.prioritizingLiveCandidate(
+        live, in: [partial, alternative, live], for: composingText
+    ))
+    #expect(candidates == [live, alternative])
+    #expect(SegmentsManager.prioritizingLiveCandidate(live, in: [partial], for: composingText) == nil)
 }
 
 @Test func liveCandidateSelectionRestoresMissingCandidateForTheWholeInput() throws {

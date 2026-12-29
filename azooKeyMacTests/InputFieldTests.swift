@@ -188,6 +188,131 @@ final class InputFieldTests: XCTestCase {
         }
     }
 
+    func testDebugNavigationDoesNotEditOrCommitTheUnderlyingSelection() throws {
+        try withField { controller, view in
+            let defaults = Config.userDefaults
+            var settings = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            settings[Config.DebugWindow.key] = true
+            defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+            let choices = try openKanjiCandidates(controller)
+            try press(controller, 49, " ")
+            try press(controller, 2, "d")
+            let manager = controller.segmentsManager
+            XCTAssertTrue(manager.shouldShowDebugCandidateWindow)
+            let keys: [(UInt16, String, NSEvent.ModifierFlags)] = [
+                (51, "\u{7F}", .control), (49, " ", [.control, .shift]), (102, "", []),
+                (51, "\u{7F}", []), (36, "\r", []), (121, "\u{F72D}", [])
+            ]
+            for (code, text, modifiers) in keys {
+                try press(controller, code, text, modifiers: modifiers)
+                XCTAssertEqual(view.string, choices[1])
+                XCTAssertTrue(view.hasMarkedText())
+                XCTAssertTrue(manager.shouldShowDebugCandidateWindow)
+            }
+            try press(controller, 2, "D", modifiers: .shift)
+            XCTAssertFalse(manager.shouldShowDebugCandidateWindow)
+            try assertCandidatePage(controller, view, candidates: choices, row: 1)
+            try press(controller, 2, "d")
+            try press(controller, 53, "\u{1B}")
+            XCTAssertFalse(manager.shouldShowDebugCandidateWindow)
+            XCTAssertEqual(view.string, "かんじ")
+        }
+    }
+
+    func testZenzaiRemembersTheSelectedParticlePhrase() throws {
+        try withField(learning: .inputAndOutput) { controller, view in
+            let directory = AppGroup.memoryDirectoryURL().appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            @MainActor func resetSession() {
+                controller.segmentsManager = SegmentsManager(kanaKanjiConverter: StandardDictionary.converter(),
+                                                           applicationDirectoryURL: directory, containerURL: nil,
+                                                           context: .init(useZenzai: true))
+                controller.segmentsManager.delegate = controller
+            }
+            @MainActor func convert() throws {
+                for (code, letter) in zip([38, 31, 1, 4, 34, 5, 0] as [UInt16], "joshiga") {
+                    try press(controller, code, String(letter))
+                }
+                try press(controller, 49, " ")
+            }
+            resetSession()
+            try convert()
+            try press(controller, 49, " ")
+            let manager = controller.segmentsManager
+            guard case .selecting(let choices, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+                return XCTFail("「じょしが」の候補がありません")
+            }
+            let rank = try XCTUnwrap(choices.firstIndex { $0.text == "助詞が" })
+            for _ in 0..<rank { try press(controller, 49, " ") }
+            try press(controller, 36, "\r")
+            XCTAssertEqual(view.string, "助詞が")
+            manager.flushPendingATOKLearning()
+            view.string = ""
+            resetSession()
+            try convert()
+            XCTAssertEqual(view.string, "助詞が")
+            try press(controller, 49, " ")
+            XCTAssertEqual(controller.segmentsManager.selectedCandidate?.text, "助詞が")
+        }
+    }
+
+    func testZenzaiParticleChoices() throws {
+        let cases = [
+            ("joshi", "助詞", ""), ("joshiga", "助詞が", ""), ("joshigaaru", "助詞が", ""),
+            ("joshigaarubaai", "助詞が", ""), ("joshiga", "助詞が", "この文には"),
+            ("joshiwo", "助詞を", ""), ("joshino", "助詞の", ""), ("joshini", "助詞に", ""),
+            ("joshiha", "助詞は", ""), ("joshide", "助詞で", ""), ("joshitoha", "助詞とは", ""),
+            ("kanjiga", "漢字が", ""), ("hashiwo", "箸を", ""), ("kishaga", "汽車が", ""),
+            ("henkannno", "変換の", ""), ("koushouha", "交渉は", ""),
+            ("shikiga", "式が", ""), ("shikiwo", "式を", ""), ("shikini", "式に", ""),
+            ("kamiwo", "紙を", ""), ("kamiwo", "髪を", ""), ("kamiga", "髪が", ""),
+            ("kamiwokiru", "髪を", ""), ("hashiwotsukau", "箸を", ""), ("hashide", "箸で", ""),
+            ("koushouga", "交渉が", ""), ("koukaini", "航海に", ""), ("koukaiwo", "航海を", ""),
+            ("joshimo", "助詞も", ""), ("joshito", "助詞と", ""), ("joshihe", "助詞へ", ""),
+            ("joshiniha", "助詞には", ""), ("joshideha", "助詞では", ""), ("joshikara", "助詞から", ""),
+            ("joshimade", "助詞まで", ""), ("ishiga", "医師が", ""), ("ishiga", "石が", ""),
+            ("amega", "飴が", ""), ("hanaga", "鼻が", ""), ("kanjiwo", "漢字を", "")
+        ]
+        let codes: [Character: UInt16] = [
+            "a": 0, "b": 11, "d": 2, "e": 14, "g": 5, "h": 4, "i": 34, "j": 38, "k": 40,
+            "m": 46, "n": 45, "o": 31, "r": 15, "s": 1, "t": 17, "u": 32, "w": 13
+        ]
+        try withField { controller, view in
+            let manager = SegmentsManager(kanaKanjiConverter: StandardDictionary.converter(),
+                                          applicationDirectoryURL: AppGroup.memoryDirectoryURL(),
+                                          containerURL: AppGroup.containerURL(), context: .init(useZenzai: true))
+            controller.segmentsManager = manager
+            manager.delegate = controller
+            controller.rendersCandidates = true
+            for (roman, goal, prefix) in cases {
+                view.string = prefix
+                view.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
+                for letter in roman { try press(controller, XCTUnwrap(codes[letter]), String(letter)) }
+                let reading = manager.convertTarget
+                try press(controller, 49, " ")
+                let preview = view.string
+                try press(controller, 49, " ")
+                guard case .selecting(let choices, _) = manager.getCurrentCandidateWindow(inputState: controller.inputState) else {
+                    return XCTFail("Missing candidates for \(roman)")
+                }
+                let rank = choices.firstIndex { $0.text == goal }
+                XCTAssertEqual(Set(choices.map(\.text)).count, choices.count, "重複候補 \(reading)")
+                XCTAssertNotNil(rank, "\(reading) の候補に \(goal) がありません")
+                let top = choices.prefix(10).map(\.text).joined(separator:"／")
+                print("Input field: ZP \(reading) \(preview) \(goal) rank=\((rank ?? -1)+1)/\(choices.count) \(top)")
+                if let rank {
+                    for _ in 0..<rank { try press(controller, 49, " ") }
+                    XCTAssertTrue(view.string.hasPrefix(prefix + goal))
+                }
+                let showing = view.string
+                try press(controller, 36, "\r")
+                XCTAssertEqual(view.string, showing)
+                XCTAssertFalse(view.hasMarkedText())
+            }
+        }
+    }
+
     func testStandardNamesInEmptyInputMethod() throws {
         let directory = try XCTUnwrap(StandardDictionary.directory)
         let licenses = try XCTUnwrap(StandardDictionary.licenses)

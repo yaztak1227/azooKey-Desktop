@@ -264,6 +264,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
 
     @MainActor
     override func commitComposition(_ sender: Any!) {
+        guard !self.isDisplayingDebugCandidates else { return }
         precedingATOKCommit = nil
         // Unicode入力モードの場合は状態だけリセットして終了
         // マウスクリック等でOSがMarkedTextを確定した場合、IME側からは消せないため
@@ -361,6 +362,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         }
         // flagsChangedを購読するとIMK既定のクリック時確定が無効になる。
         if event.type == .leftMouseDown {
+            guard !self.isDisplayingDebugCandidates else { return false }
             cancelATOKBackspace()
             lastATOKCommit = nil
             precedingATOKCommit = nil
@@ -378,8 +380,23 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         let style = Config.KeyOperationStyle().value
         let keyEvent = event.keyEventCore
         let modifiers = keyEvent.modifierFlags
+        let showsDebugCandidates = self.isDisplayingDebugCandidates
+        let symbols = showsDebugCandidates ? nil : atokSymbolContext(for: keyEvent, style: style)
         let userAction = UserAction.getUserAction(eventCore: keyEvent, inputLanguage: inputLanguage, keyOperationStyle: style,
-                                                  atokSymbols: atokSymbolContext(for: keyEvent, style: style))
+                                                  atokSymbols: symbols)
+        if showsDebugCandidates {
+            if modifiers.contains(.command) { return false }
+            let (action, callback) = self.resolveInputAction(keyEvent, userAction: userAction, style: style,
+                                                             allowsEnglish: false, enableSuggestion: false)
+            switch action {
+            case .cancelConversion, .hideCandidateWindow, .enterFirstCandidatePreviewMode:
+                guard case .escape = userAction else { return true }
+                self.segmentsManager.requestDebugWindowMode(enabled: false)
+            default:
+                break
+            }
+            return self.handleKeyAction(action, callback: callback, keyCode: keyEvent.keyCode, client: client)
+        }
         let logicalKey = event.charactersIgnoringModifiers?.lowercased()
         let isCommitRecovery = (modifiers == [.control] && event.keyCode == 51)
             || (modifiers == [.control, .shift] && (logicalKey == "y" || (logicalKey == nil && event.keyCode == 16)))
@@ -527,13 +544,21 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             }
         }
 
-        let (clientAction, clientActionCallback) = inputState.event(
-            eventCore: event.keyEventCore,
+        let (action, callback) = self.resolveInputAction(keyEvent, userAction: userAction, style: style,
+                                                         allowsEnglish: allowsEnglish, enableSuggestion: aiBackendEnabled)
+        return self.handleKeyAction(action, callback: callback, keyCode: keyEvent.keyCode, client: client)
+    }
+
+    @MainActor
+    private func resolveInputAction(_ keyEvent: KeyEventCore, userAction: UserAction, style: Config.KeyOperationStyle.Value,
+                                    allowsEnglish: Bool, enableSuggestion: Bool) -> (ClientAction, ClientActionCallback) {
+        self.inputState.event(
+            eventCore: keyEvent,
             userAction: userAction,
             inputLanguage: self.inputLanguage,
             liveConversionEnabled: Config.LiveConversion().value,
-            enableDebugWindow: Config.DebugWindow().value,
-            enableSuggestion: aiBackendEnabled,
+            enableDebugWindow: self.isDisplayingDebugCandidates || Config.DebugWindow().value,
+            enableSuggestion: enableSuggestion,
             keyOperationStyle: style,
             atok: .init(shiftEnglishEnabled: allowsEnglish,
                         typingEnglish: self.segmentsManager.isTypingEnglish,
@@ -542,7 +567,11 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
                         selectingPrediction: self.segmentsManager.isSelectingPrediction,
                         idleSpace: atokSpaceContext(for: keyEvent, style: style))
         )
-        if case .cancelConversion = clientAction, event.keyCode == 53, let original = reconversionOriginal {
+    }
+
+    @MainActor
+    private func handleKeyAction(_ action: ClientAction, callback: ClientActionCallback, keyCode: UInt16, client: IMKTextInput) -> Bool {
+        if case .cancelConversion = action, keyCode == 53, let original = reconversionOriginal {
             segmentsManager.stopComposition()
             inputState = .none
             insertTextToClient(original, client: client)
@@ -550,7 +579,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             refreshPredictionWindow()
             return true
         }
-        return handleClientAction(clientAction, clientActionCallback: clientActionCallback, client: client)
+        return self.handleClientAction(action, clientActionCallback: callback, client: client)
     }
 
     @MainActor
@@ -615,19 +644,15 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     // この種のコードは複雑にしかならないので、lintを無効にする
     // swiftlint:disable:next cyclomatic_complexity
     @MainActor func handleClientAction(_ clientAction: ClientAction, clientActionCallback: ClientActionCallback, client: IMKTextInput) -> Bool {
-        // Debug rows are log entries, not conversion candidates. Do not let a commit
-        // action (including ATOK Return) commit the ordinary candidate behind them.
+        // デバッグ一覧の操作中は、背後の変換候補と学習を操作しない。
         if self.isDisplayingDebugCandidates {
             switch clientAction {
-            case .selectNumberCandidate, .submitSelectedCandidate, .submitFirstClause,
-                 .commitMarkedText, .commitWithoutLearning,
-                 .commitMarkedTextAndAppendToMarkedText, .commitMarkedTextAndAppendPieceToMarkedText,
-                 .submitHiraganaCandidate, .submitKatakanaCandidate, .submitHankakuKatakanaCandidate,
-                 .submitFullWidthRomanCandidate, .submitHalfWidthRomanCandidate,
-                 .submitSelectedCandidateAndEnterUnicodeInputMode:
-                return true
-            default:
+            case .enableDebugWindow, .disableDebugWindow, .selectNextCandidate, .selectPrevCandidate, .selectCandidatePage,
+                 .scrollDictionaryComment, .showDictionaryComment, .cancelConversion, .hideCandidateWindow,
+                 .enterFirstCandidatePreviewMode:
                 break
+            default:
+                return true
             }
         }
         // return only false

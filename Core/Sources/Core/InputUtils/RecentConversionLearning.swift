@@ -32,6 +32,12 @@ final class RecentConversionLearning {
         return store(updated)
     }
 
+    func hasPreference(for reading: String) -> Bool {
+        guard let normalized = Self.normalizedReading(reading) else { return false }
+        let key = Self.readingDigest(normalized)
+        return entries().contains { $0.reading == key }
+    }
+
     func preferredIndex(for reading: String, surfaces: [String]) -> Int? {
         guard !surfaces.isEmpty, let reading = Self.normalizedReading(reading) else { return nil }
         let key = Self.readingDigest(reading)

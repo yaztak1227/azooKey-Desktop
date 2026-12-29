@@ -244,6 +244,9 @@ public final class SegmentsManager {
     }
 
     public func makeCandidatePresentations(_ candidates: [Candidate], comments: DictionaryComments = .init()) -> [CandidatePresentation] {
+        if shouldShowDebugCandidateWindow {
+            return candidates.map { CandidatePresentation(candidate: $0) }
+        }
         let additionalPresentations = self.additionalCandidatePresentationsForSelectionIndex
         return candidates.indices.map { index in
             if index < additionalPresentations.count {
@@ -698,8 +701,15 @@ public final class SegmentsManager {
         beginPhraseConnectionEdit()
         self.endTemporaryEnglish()
         self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
-        // 現在選ばれているprefix candidateが存在する場合、まずそれに合わせてカーソルを移動する
-        if let selectionIndex, let candidates, candidates.indices.contains(selectionIndex) {
+        // 初回も表示中の候補が消費する読みを境界の起点にする。
+        // 未操作の先頭候補では selectionIndex が nil のことがある。
+        if !self.didExperienceSegmentEdition, let candidate = self.selectedCandidate ?? self.candidates?.first {
+            let length = self.consumedReadingCount(of: candidate)
+            if length > 0 {
+                _ = self.composingText.moveCursorFromCursorPosition(
+                    count: length - self.composingText.convertTargetCursorPosition)
+            }
+        } else if let selectionIndex, let candidates, candidates.indices.contains(selectionIndex) {
             var afterComposingText = self.composingText
             afterComposingText.prefixComplete(composingCount: candidates[selectionIndex].composingCount)
             let prefixCount = self.composingText.convertTarget.count - afterComposingText.convertTarget.count
@@ -897,6 +907,14 @@ public final class SegmentsManager {
                 targetCount = nameBoundary
             } else if let first = rawCandidates.firstClauseResults.first ?? rawCandidates.mainResults.first {
                 targetCount = self.consumedReadingCount(of: first)
+                // 「修正する」のような一文節のプレビューを「修正州｜る」に置き換えない。
+                if targetCount < composingText.convertTarget.count, let preview = rawCandidates.mainResults.first,
+                   !preview.text.hasPrefix(first.text),
+                   composingText.isWholeComposingText(composingCount: preview.composingCount),
+                   ATOKClauses.isAligned(preview, with: composingText.convertTarget),
+                   ATOKClauses.split(preview, reading: composingText.convertTarget).count == 1 {
+                    targetCount = composingText.convertTarget.count
+                }
             }
         }
         let pool: [Candidate]
@@ -1097,6 +1115,8 @@ public final class SegmentsManager {
             )
         }
         if limited {
+            // 短い部分候補まで指定範囲全体を消費すると、確定時に途中の読みが消える。
+            result.mainResults.removeAll { !target.isWholeComposingText(composingCount: $0.composingCount) }
             // 「きゃ」の途中など、切り出しで元のキー数が変わる場合も後続の読みを残す。
             for index in result.mainResults.indices {
                 result.mainResults[index].composingCount = .surfaceCount(target.convertTarget.count)
@@ -1113,13 +1133,21 @@ public final class SegmentsManager {
         if !limited, !didExperienceSegmentEdition, Config.Learning().value != .nothing,
            (!atok || Config.ATOKPreferLearnedSpelling().value),
            !isTypingEnglish, !isSelectingPrediction {
-            let eligible = result.mainResults.filter {
+            var eligible = result.mainResults.filter {
                 $0.isLearningTarget
                     && target.isWholeComposingText(composingCount: $0.composingCount)
             }
-            if let index = recentConversionLearning.preferredIndex(
-                for: target.convertTarget, surfaces: eligible.map(\.text)
-            ), eligible.indices.contains(index),
+            var preferred = recentConversionLearning.preferredIndex(for: target.convertTarget, surfaces: eligible.map(\.text))
+            // Zenzai が前回の確定語を返さないときに限り、候補一覧と同じ辞書照合を行う。
+            if preferred == nil, conversionStartComposingText != nil,
+               recentConversionLearning.hasPreference(for: target.convertTarget) {
+                eligible = ParticleCandidates.enrich(
+                    eligible, reading: target.convertTarget, composingCount: .inputCount(target.input.count),
+                    dictionary: { self.dictionaryClauses($0) }
+                ).filter(\.isLearningTarget)
+                preferred = recentConversionLearning.preferredIndex(for: target.convertTarget, surfaces: eligible.map(\.text))
+            }
+            if let index = preferred, eligible.indices.contains(index),
                ATOKClauses.isAligned(eligible[index], with: target.convertTarget) {
                 let candidate = eligible[index]
                 result.mainResults.removeAll { $0.text == candidate.text }
@@ -1202,25 +1230,35 @@ public final class SegmentsManager {
         } else {
             nil
         }
+        let preferred = atok ? self.previewCandidate : nil
         self.insertCompositionSeparator(inputStyle: inputStyle, skipUpdate: true)
         self.update(requestRichCandidates: true)
         if atok {
-            self.beginATOKClauses()
+            self.beginATOKClauses(preferredCandidate: preferred)
             if clauses != nil {
                 self.loadClauseChoices()
                 return
             }
         }
 
-        guard let live else {
-            return
+        if let live {
+            self.selectionIndex = nil
+            // 変換区切りで読みが変わった場合は、新しい読みの候補を使う。
+            if reading == self.composingText.convertTarget, let candidates = self.rawCandidatesList {
+                self.liveSelectionCandidates = Self.prioritizingLiveCandidate(live, in: candidates, for: self.composingText)
+            }
         }
-        self.selectionIndex = nil
-        // 変換区切りで読みが変わった場合は、新しい読みの候補を使う。
-        guard reading == self.composingText.convertTarget, let candidates = self.rawCandidatesList else {
-            return
+        let focusedReading = self.composingText.convertTarget
+        if let candidates = self.rawCandidatesList,
+           candidates.contains(where: {
+               self.composingText.isWholeComposingText(composingCount: $0.composingCount)
+           }) {
+            let enriched = ParticleCandidates.enrich(
+                candidates, reading: focusedReading, composingCount: .inputCount(self.composingText.input.count),
+                dictionary: { self.dictionaryClauses($0) }
+            )
+            if enriched.map(\.text) != candidates.map(\.text) { self.liveSelectionCandidates = enriched }
         }
-        self.liveSelectionCandidates = Self.prioritizingLiveCandidate(live, in: candidates, for: self.composingText)
     }
 
     static func prioritizingLiveCandidate(_ live: Candidate, in candidates: [Candidate], for composingText: ComposingText) -> [Candidate]? {
@@ -1228,11 +1266,11 @@ public final class SegmentsManager {
         guard let first = candidates.first, !live.text.hasPrefix(first.text) else {
             return nil
         }
-        var candidates = candidates
+        // ライブ変換の全文を動かすときも、短い文節に全文候補を混ぜない。
+        var candidates = candidates.filter { composingText.isWholeComposingText(composingCount: $0.composingCount) }
+        guard !candidates.isEmpty else { return nil }
         var live = live
-        if let index = candidates.firstIndex(where: {
-            $0.text == live.text && composingText.isWholeComposingText(composingCount: $0.composingCount)
-        }) {
+        if let index = candidates.firstIndex(where: { $0.text == live.text }) {
             live = candidates.remove(at: index)
         } else {
             // 区切りを含め、確定時には現在の入力全体を消費する。
@@ -1615,12 +1653,18 @@ public final class SegmentsManager {
         let targetComposingText: ComposingText
         switch inputState {
         case .selecting:
-            targetComposingText = self.focusedInput().prefixToCursorPosition()
+            var input = self.focusedInput()
+            if clauses == nil, let candidate = selectedCandidate {
+                let length = consumedReadingCount(of: candidate)
+                _ = input.moveCursorFromCursorPosition(count: length - input.convertTargetCursorPosition)
+            }
+            targetComposingText = input.prefixToCursorPosition()
         case .composing, .previewing, .none, .replaceSuggestion, .attachDiacritic, .unicodeInput:
             targetComposingText = self.composingText
         }
         let inputString = targetComposingText.input.map(\.piece).inputString(preferIntention: false)
-        let composingCount: ComposingCount = .inputCount(targetComposingText.input.count)
+        let composingCount: ComposingCount = inputState == .selecting
+            ? .surfaceCount(targetComposingText.convertTarget.count) : .inputCount(targetComposingText.input.count)
         let candidateText = transform(inputString)
         let candidate = Candidate(
             text: candidateText,
@@ -1712,6 +1756,12 @@ public final class SegmentsManager {
             return clauses.joined(selected: selectedCandidate, throughFocus: false, inputCount: composingText.input.count)
         }
         if state == .selecting || self.postConversion != nil { return self.selectedCandidate }
+        // 全文を表示したまま確定したときは、一覧用に絞り込む前の候補を学習する。
+        let displayed = state == .previewing ? previewCandidate : (state == .composing ? liveDisplayedCandidate : nil)
+        if let displayed, displayed.text == text,
+           composingText.isWholeComposingText(composingCount: displayed.composingCount) {
+            return displayed
+        }
         return self.candidates?.first { $0.text == text }
     }
 
@@ -2353,7 +2403,7 @@ extension SegmentsManager {
     public var focusedClauseOffset: Int { clauses?.prefix.utf16.count ?? 0 }
 
     @MainActor
-    public func beginATOKClauses() {
+    public func beginATOKClauses(preferredCandidate: Candidate? = nil) {
         guard clauses == nil, !isPostConverting, !isSelectingPrediction,
               !didExperienceSegmentEdition else { return }
         if atokCorrectedReading(for: convertTarget) != nil { return }
@@ -2365,7 +2415,26 @@ extension SegmentsManager {
             requestResettingSelection()
             return
         }
-        guard let preview = previewCandidate else { return }
+        guard var preview = preferredCandidate.flatMap({ candidate in
+            composingText.isWholeComposingText(composingCount: candidate.composingCount)
+                && ATOKClauses.isAligned(candidate, with: convertTarget) ? candidate : nil
+        }) ?? previewCandidate else { return }
+        // A short reading can be parsed as a lone particle followed by an unrelated word.
+        // Prefer a dictionary-wide noun + particle only for that narrow shape.
+        if (3...4).contains(convertTarget.count), "をがはのにでと".contains(convertTarget.last ?? " ") {
+            let initial = ATOKClauses.split(preview, reading: convertTarget)
+            if initial.count > 1, initial[0].reading.count == 1,
+               initial[0].choice.text == initial[0].reading {
+                if let whole = dictionaryClauses(convertTarget).first(where: { candidate in
+                    ATOKClauses.isAligned(candidate, with: convertTarget)
+                        && candidate.text != preview.text
+                        && candidate.text.hasSuffix(String(convertTarget.suffix(1)))
+                        && ATOKClauses.split(candidate, reading: convertTarget).count == 1
+                }) {
+                    preview = whole
+                }
+            }
+        }
         let parts: [ATOKClauses.Part]
         if convertTarget.count >= 4, ATOKClauses.isAligned(preview, with: convertTarget),
            preview.data.contains(where: { $0.metadata.contains(.isLearned) }) {
@@ -2374,7 +2443,18 @@ extension SegmentsManager {
         } else {
             parts = ATOKClauses.split(preview, reading: convertTarget)
         }
-        guard parts.count > 1 else { return }
+        if parts.count == 1 {
+            // The full preview can be a single word even when the converter's first
+            // prefix result is shorter. Keep that visible full-range choice selectable.
+            let firstCount = restrictedRawCandidates?.first.map(consumedReadingCount(of:)) ?? convertTarget.count
+            let isWholeParticlePhrase = "をがはのにでと".contains(convertTarget.last ?? " ")
+                && preview.text.hasSuffix(String(convertTarget.suffix(1)))
+                && preview.text != convertTarget
+            guard firstCount < convertTarget.count,
+                  (isWholeParticlePhrase
+                   || rawCandidates.flatMap({ continuousNameBoundary(in: convertTarget, candidates: $0) }) == nil)
+            else { return }
+        }
         let learnedParts = applyingATOKClausePreferences(to: parts)
         clauses = ATOKClauses(parts: learnedParts, original: preview)
         requestResettingSelection()
@@ -2470,12 +2550,17 @@ extension SegmentsManager {
         let alternatives = (Array(candidates.prefix(3)) + formatted + fallback + Array(candidates.dropFirst(3))).filter {
             seen.insert($0.text).inserted
         }
+        let arranged = part.isMiddleDotRun ? [choice] + alternatives : ParticleCandidates.enrich(
+            [choice] + alternatives, reading: part.reading, composingCount: .surfaceCount(part.reading.count),
+            exactCandidates: context.useZenzai ? fallback : nil,
+            dictionary: { self.dictionaryClauses($0) }
+        )
         if session.isReconversion {
-            let words = alternatives.filter { ATOKReconversion.isJapaneseText($0.text) }
-            let others = alternatives.filter { !ATOKReconversion.isJapaneseText($0.text) }
+            let words = arranged.dropFirst().filter { ATOKReconversion.isJapaneseText($0.text) }
+            let others = arranged.dropFirst().filter { !ATOKReconversion.isJapaneseText($0.text) }
             session.alternatives = [choice] + words + others
         } else {
-            session.alternatives = [choice] + alternatives
+            session.alternatives = arranged
         }
         if !part.isMiddleDotRun, session.isReconversion {
             var learned = session.alternatives
@@ -2515,6 +2600,9 @@ extension SegmentsManager {
                     ATOKBackspaceLearning.spellingVariant(selectedCandidate, of: part.choice, reading: part.reading)
             }
             session.parts[session.focus].choice = selectedCandidate
+            if manuallySelectedCandidate, postConversion == nil {
+                session.rememberManualChoice(selectedCandidate)
+            }
         }
         session.focus = index
         session.alternatives = []
@@ -2528,10 +2616,29 @@ extension SegmentsManager {
     /// 境界の変更は注目文節とその直後の読みだけに適用し、他の選択を維持する。
     @MainActor
     private func resizeATOKClause(by delta: Int) -> Bool {
+        let hadClauses = clauses != nil
         if clauses == nil, let preview = previewCandidate, !isSelectingPrediction, !isPostConverting {
-            clauses = ATOKClauses(parts: ATOKClauses.split(preview, reading: convertTarget), original: preview)
+            let reading = convertTarget
+            if let focused = selectedCandidate ?? candidates?.first {
+                let count = consumedReadingCount(of: focused)
+                if (1..<reading.count).contains(count),
+                   ATOKClauses.isAligned(focused, with: String(reading.prefix(count))) {
+                    let remainder = String(reading.dropFirst(count))
+                    let parts = [ATOKClauses.Part(reading: String(reading.prefix(count)), choice: focused)]
+                        + [ATOKClauses.Part(reading: remainder,
+                                            choice: ATOKClauses.verbatim(remainder, reading: remainder))]
+                    clauses = ATOKClauses(parts: parts, original: preview)
+                }
+            }
+            if clauses == nil {
+                clauses = ATOKClauses(parts: ATOKClauses.split(preview, reading: reading), original: preview)
+            }
         }
         guard var session = clauses else { return false }
+        if hadClauses, manuallySelectedCandidate, postConversion == nil, let selectedCandidate {
+            session.parts[session.focus].choice = selectedCandidate
+            session.rememberManualChoice(selectedCandidate)
+        }
         let index = session.focus
         // 中点の手前を縮めても、右側の中点まで再分割しない。
         let limit = min(index + 2, session.parts.count)
@@ -2549,12 +2656,26 @@ extension SegmentsManager {
         let left = String(pair.prefix(length))
         let right = String(pair.dropFirst(length))
         if left != session.current.reading { beginPhraseConnectionEdit() }
+        session.rememberInitialChoices()
         let choices = clauseCandidates(left, rich: true)
         guard let first = choices.first else { return true }
-        var replacement = [ATOKClauses.Part(reading: left, choice: first)]
+        let start = session.start
+        var replacement = [ATOKClauses.Part(
+            reading: left, choice: session.rememberedChoice(start: start, reading: left) ?? first)]
         if !right.isEmpty {
-            guard let next = clauseCandidates(right, rich: false).first else { return true }
-            replacement += ATOKClauses.split(next, reading: right)
+            if let remembered = session.rememberedChoice(start: start + left.count, reading: right) {
+                replacement.append(ATOKClauses.Part(reading: right, choice: remembered))
+            } else {
+                guard let next = clauseCandidates(right, rich: false).first else { return true }
+                replacement += ATOKClauses.split(next, reading: right)
+            }
+        }
+        var offset = start
+        for partIndex in replacement.indices {
+            if let remembered = session.rememberedChoice(start: offset, reading: replacement[partIndex].reading) {
+                replacement[partIndex].choice = remembered
+            }
+            offset += replacement[partIndex].reading.count
         }
         session.parts.replaceSubrange(index..<end, with: replacement)
         session.alternatives = []
