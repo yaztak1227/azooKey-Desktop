@@ -3,17 +3,40 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-all}
-case "$mode" in core|app|input|all) ;; *) echo "usage: $0 [core|app|input|all]" >&2; exit 2 ;; esac
+case "$mode" in
+    core|app|input|all|conversion|learning|candidates) ;;
+    *) echo "usage: $0 [core|app|input|all|conversion|learning|candidates]" >&2; exit 2 ;;
+esac
 mkdir -p build
+# All AppKit runs share the same Xcode build database and test host.
+if [[ "$mode" != core && -x /usr/bin/lockf && -z "${AZOOKEY_TEST_LOCK_HELD:-}" ]]; then
+    exec /usr/bin/lockf -k "$PWD/build/.isolated-test.lock" /usr/bin/env \
+        AZOOKEY_TEST_LOCK_HELD=1 "$PWD/Tools/test-isolated.sh" "$mode"
+fi
 work=$(mktemp -d "$PWD/build/test-run.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-if [[ "$mode" == core || "$mode" == all ]]; then
-    TMPDIR="$work/" swift test --package-path Core -Xswiftc -DAZOOKEY_ISOLATED_TESTS
+if [[ "$mode" != app && "$mode" != input ]]; then
+    # Every focused run crosses the boundary between selection and learning.
+    loops=(ConversionCandidateLoopTests LearningCandidateLoopTests ClauseRoundTripLoopTests AutoWordLearningTests)
+    shared=$(IFS='|'; echo "${loops[*]}")
+    args=(--package-path Core -Xswiftc -DAZOOKEY_ISOLATED_TESTS)
+    case "$mode" in
+        learning)   args+=(--filter "$shared|[Ll]earning|[Rr]ecent|[Pp]hraseConnection") ;;
+        candidates) args+=(--filter "$shared|[Cc]andidate|[Cc]lause|[Pp]article|[Bb]oundary") ;;
+        conversion) args+=(--filter "$shared|[Cc]andidate|[Cc]lause|[Pp]article|[Bb]oundary|[Ll]earning|[Rr]ecent|[Pp]hraseConnection") ;;
+    esac
+    TMPDIR="$work/" NO_COLOR=1 swift test "${args[@]}" 2>&1 | tee "$work/core.log"
+    for suite in "${loops[@]}"; do
+        if ! LC_ALL=C grep -aFq "Suite $suite passed" "$work/core.log"; then
+            echo "Missing completed Swift test suite: $suite" >&2
+            exit 1
+        fi
+    done
 fi
 if [[ "$mode" != core ]]; then
     derived="$PWD/build/IsolatedTests"
     tests=azooKeyMacTests
-    if [[ "$mode" == input ]]; then tests+=/InputFieldTests; fi
+    if [[ "$mode" != app && "$mode" != all ]]; then tests+=/InputFieldTests; fi
     args=(-project azooKeyMac.xcodeproj -scheme azooKeyMac -configuration Debug
           -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$derived"
           "-only-testing:$tests" -parallel-testing-enabled NO)
@@ -37,7 +60,7 @@ if [[ "$mode" != core ]]; then
         cat "$work/app.log" >&2
         exit 1
     fi
-    if [[ "$mode" == input ]]; then
+    if [[ "$mode" != app && "$mode" != all ]]; then
         grep -E '^Input field:|^Test Case .*InputFieldTests.* passed|^\*\* TEST' "$work/app.log" || true
     else
         cat "$work/app.log"
@@ -47,4 +70,11 @@ if [[ "$mode" != core ]]; then
         echo "No successful NSTextView conversion test found" >&2
         exit 1
     fi
+    for test in testZenzaiCompoundTermChoices testZenzaiParticleChoices testZenzaiRemembersTheSelectedParticlePhrase \
+                testZenzaiReusesExplicitCompoundInANewSession; do
+        if ! LC_ALL=C grep -aEq "^Test Case .*InputFieldTests.*$test.* passed" "$work/app.log"; then
+            echo "Missing completed conversion test: $test" >&2
+            exit 1
+        fi
+    done
 fi

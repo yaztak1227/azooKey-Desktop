@@ -3,6 +3,7 @@ import KanaKanjiConverterModuleWithDefaultDictionary
 
 public final class SegmentsManager {
     private static let textReplacer = TextReplacer.withDefaultEmojiDictionary()
+    @MainActor private static var importedWordKeys: [URL: (modified: Date?, size: Int?, keys: Set<ImportedWord.Key>)] = [:]
 
     public init(
         kanaKanjiConverter: KanaKanjiConverter,
@@ -62,6 +63,7 @@ public final class SegmentsManager {
     private var cancelledWholeReading: (reading: String, at: Date, generation: Int)?
     private var atokCommitSequence = 0
     private var lastRepairedCommitID: UUID?
+    private var lastAutoLearnedCommit: (sequence: Int, entry: AutoLearnedUserDictionary.Entry)?
     private static let repairedReadingWindow: TimeInterval = 30
 
     private var phraseLearningEnabled: Bool {
@@ -87,10 +89,11 @@ public final class SegmentsManager {
         }
     }
 
-    @MainActor private func beginPhraseConnectionEdit() {
+    @MainActor private func beginPhraseConnectionEdit(explicitBoundaryEdit: Bool = false) {
         guard phraseLearningEnabled, !isTypingEnglish, !isPostConverting, !isSelectingPrediction,
               atokReopened == nil else { return }
-        phraseConnectionLearning.beginEditedConversion(reading: convertTarget, sourceID: phraseSourceID)
+        phraseConnectionLearning.beginEditedConversion(reading: convertTarget, sourceID: phraseSourceID,
+                                                       explicitBoundaryEdit: explicitBoundaryEdit)
     }
 
     /// A candidate must represent exactly the reading that was committed. This also
@@ -105,6 +108,43 @@ public final class SegmentsManager {
         }
         phraseConnectionLearning.confirm(reading: reading, surface: candidate.text,
                                          sourceID: phraseSourceID, learningEnabled: true)
+        if let completed = phraseConnectionLearning.takeCompletedExplicitEntry(),
+           !isKnownDictionaryWord(reading: completed.reading, surface: completed.surface) {
+            do {
+                if try AutoLearnedUserDictionary.record(completed, in: azooKeyMemoryDir) {
+                    lastAutoLearnedCommit = (atokCommitSequence,
+                                             .init(reading: completed.reading, surface: completed.surface))
+                }
+            } catch {
+                appendDebugMessage("文節からの自動辞書登録に失敗しました")
+            }
+        }
+    }
+
+    @MainActor private func isKnownDictionaryWord(reading: String, surface: String) -> Bool {
+        let key = reading.toKatakana()
+        if dictionaryClauses(reading).contains(where: {
+            $0.text == surface && $0.data.count == 1 && $0.data[0].word == surface
+                && $0.data[0].ruby.toKatakana() == key
+        }) { return true }
+        let manual = Config.UserDictionary().value.items + Config.SystemUserDictionary().value.items
+        if manual.contains(where: { $0.reading.toKatakana() == key && $0.word == surface }) { return true }
+        let directory = azooKeyMemoryDir.standardizedFileURL
+        let file = CompiledUserDictionaryStore.directoryURL(memoryDirectoryURL: directory)
+            .appendingPathComponent("imported.json")
+        let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let keys: Set<ImportedWord.Key>
+        if let cached = Self.importedWordKeys[directory],
+           cached.modified == values?.contentModificationDate,
+           cached.size == values?.fileSize {
+            keys = cached.keys
+        } else if let imported = try? CompiledUserDictionaryStore.imported(memoryDirectoryURL: directory) {
+            keys = Set((imported.files + imported.kotonoha).map(\.key))
+            Self.importedWordKeys[directory] = (values?.contentModificationDate, values?.fileSize, keys)
+        } else {
+            return false
+        }
+        return keys.contains(.init(reading: key, word: surface))
     }
 
     @MainActor private func recordPhraseParts(_ parts: [ATOKClauses.Part], committedText: String, learn: Bool = true) {
@@ -186,7 +226,10 @@ public final class SegmentsManager {
     /// Row requested before landing on a short final page.
     private var preferredPageRow: Int?
     private var manuallySelectedCandidate = false
-    private var didExperienceSegmentEdition = false
+    private var originalSegmentChoice: (reading: String, length: Int, candidate: Candidate)?
+    private var didExperienceSegmentEdition = false {
+        didSet { if !didExperienceSegmentEdition { originalSegmentChoice = nil } }
+    }
     private var lastOperation: Operation = .other
     private var shouldShowCandidateWindow = false
 
@@ -420,8 +463,14 @@ public final class SegmentsManager {
         lastATOKFormEdit = nil
         cancelledWholeReading = nil
         lastRepairedCommitID = nil
+        lastAutoLearnedCommit = nil
         atokCommitSequence += 1
         phraseConnectionLearning.reset(sourceID: phraseSourceID)
+        do {
+            try AutoLearnedUserDictionary.reset(in: azooKeyMemoryDir)
+        } catch {
+            appendDebugMessage("自動登録した単語をリセットできませんでした")
+        }
         do {
             try ATOKBackspaceLearning.resetPreferences(in: self.azooKeyMemoryDir)
         } catch {
@@ -698,7 +747,7 @@ public final class SegmentsManager {
     @MainActor
     public func editSegment(count: Int, atok: Bool = false) {
         if atok && self.resizeATOKClause(by: count) { return }
-        beginPhraseConnectionEdit()
+        beginPhraseConnectionEdit(explicitBoundaryEdit: true)
         self.endTemporaryEnglish()
         self.conversionStartComposingText = self.conversionStartComposingText ?? self.composingText
         // 初回も表示中の候補が消費する読みを境界の起点にする。
@@ -706,6 +755,9 @@ public final class SegmentsManager {
         if !self.didExperienceSegmentEdition, let candidate = self.selectedCandidate ?? self.candidates?.first {
             let length = self.consumedReadingCount(of: candidate)
             if length > 0 {
+                if ATOKClauses.isAligned(candidate, with: String(convertTarget.prefix(length))) {
+                    originalSegmentChoice = (convertTarget, length, candidate)
+                }
                 _ = self.composingText.moveCursorFromCursorPosition(
                     count: length - self.composingText.convertTargetCursorPosition)
             }
@@ -735,6 +787,11 @@ public final class SegmentsManager {
         self.shouldShowCandidateWindow = true
         self.selectionIndex = nil
         self.updateRawCandidate()
+        // 元の範囲に戻したときはライブ変換や手動選択の表記も復元する。
+        if let original = originalSegmentChoice, original.reading == convertTarget,
+           original.length == composingText.convertTargetCursorPosition, let choices = rawCandidatesList {
+            liveSelectionCandidates = [original.candidate] + choices.filter { $0.text != original.candidate.text }
+        }
     }
 
     @MainActor
@@ -849,6 +906,8 @@ public final class SegmentsManager {
                     _ = phraseConnectionLearning.forget(reading: fullReading)
                 }
             }
+            try? AutoLearnedUserDictionary.forget(reading: reading, surface: selectedCandidate.text,
+                                                   in: azooKeyMemoryDir)
             do {
                 try ATOKBackspaceLearning.forget(selectedCandidate, in: self.azooKeyMemoryDir)
                 let ruby = (clauses?.current.reading ?? convertTarget).toKatakana()
@@ -1129,6 +1188,26 @@ public final class SegmentsManager {
                 composingCount: limited ? .surfaceCount(target.convertTarget.count) : .inputCount(target.input.count)
             )
         }
+        if !limited, !didExperienceSegmentEdition, !isTypingEnglish {
+            let count = ComposingCount.inputCount(target.input.count)
+            let prefixes = phraseCandidateEnabled
+                ? AutoLearnedUserDictionary.prefixes(of: target.convertTarget, in: azooKeyMemoryDir) : []
+            var remainderCache: [String: [Candidate]] = [:]
+            let remainderCandidates: (String) -> [Candidate] = { reading in
+                if let cached = remainderCache[reading] { return cached }
+                let found = self.dictionaryClauses(reading)
+                remainderCache[reading] = found
+                return found
+            }
+            result.mainResults = TechnicalTermCandidates.enriched(
+                result.mainResults, reading: target.convertTarget, composingCount: count,
+                learnedPrefixes: prefixes, remainderCandidates: remainderCandidates
+            )
+            result.firstClauseResults = TechnicalTermCandidates.enriched(
+                result.firstClauseResults, reading: target.convertTarget, composingCount: count,
+                learnedPrefixes: prefixes, remainderCandidates: remainderCandidates
+            )
+        }
         // Rank matching candidates before applying more specific spelling and phrase corrections.
         if !limited, !didExperienceSegmentEdition, Config.Learning().value != .nothing,
            (!atok || Config.ATOKPreferLearnedSpelling().value),
@@ -1190,6 +1269,15 @@ public final class SegmentsManager {
             result.firstClauseResults.removeAll { $0.text == candidate.text }
             result.mainResults.insert(candidate, at: 0)
             result.firstClauseResults.insert(candidate, at: 0)
+        }
+        if !limited, phraseCandidateEnabled {
+            for entry in AutoLearnedUserDictionary.candidates(for: target.convertTarget, in: azooKeyMemoryDir).reversed() {
+                let candidate = entry.candidate(composingCount: .inputCount(target.input.count))
+                result.mainResults.removeAll { $0.text == candidate.text }
+                result.firstClauseResults.removeAll { $0.text == candidate.text }
+                result.mainResults.insert(candidate, at: 0)
+                result.firstClauseResults.insert(candidate, at: 0)
+            }
         }
         if !limited, phraseCandidateEnabled,
            let entry = repairedReadingLearning.candidate(for: target.convertTarget) {
@@ -1729,7 +1817,7 @@ public final class SegmentsManager {
         if learn, let clauses, clauses.parts.count > 1, manuallySelectedCandidate,
            selectedCandidate?.text != clauses.current.choice.text,
            !clauses.isReconversion {
-            beginPhraseConnectionEdit()
+            beginPhraseConnectionEdit(explicitBoundaryEdit: true)
         }
         if learn, let candidate = candidateToCommit(in: inputState, text: text), text.hasPrefix(candidate.text) {
             self.recordCandidateCommit(candidate, deferATOKLearning: deferATOKLearning)
@@ -2298,6 +2386,13 @@ extension SegmentsManager {
 
     @MainActor
     public func restoreATOKCommit(_ commit: ATOKCommit, showChoices: Bool) -> InputState {
+        if let lastAutoLearnedCommit, commit.sourceID == phraseSourceID,
+           commit.sequence == lastAutoLearnedCommit.sequence {
+            try? AutoLearnedUserDictionary.forget(reading: lastAutoLearnedCommit.entry.reading,
+                                                   surface: lastAutoLearnedCommit.entry.surface,
+                                                   in: azooKeyMemoryDir)
+            self.lastAutoLearnedCommit = nil
+        }
         stopComposition()
         pendingATOKLearning = nil
         pendingRecentConversion = nil
@@ -2591,7 +2686,7 @@ extension SegmentsManager {
         guard session.parts.indices.contains(index), index != session.focus else { return false }
         if !session.isReconversion, manuallySelectedCandidate,
            selectedCandidate?.text != session.current.choice.text {
-            beginPhraseConnectionEdit()
+            beginPhraseConnectionEdit(explicitBoundaryEdit: true)
         }
         if let selectedCandidate {
             let part = session.current
@@ -2655,7 +2750,7 @@ extension SegmentsManager {
         }
         let left = String(pair.prefix(length))
         let right = String(pair.dropFirst(length))
-        if left != session.current.reading { beginPhraseConnectionEdit() }
+        if left != session.current.reading { beginPhraseConnectionEdit(explicitBoundaryEdit: true) }
         session.rememberInitialChoices()
         let choices = clauseCandidates(left, rich: true)
         guard let first = choices.first else { return true }

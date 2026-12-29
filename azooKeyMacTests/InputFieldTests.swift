@@ -257,6 +257,105 @@ final class InputFieldTests: XCTestCase {
         }
     }
 
+    func testZenzaiReusesExplicitCompoundInANewSession() throws {
+        try withField(learning: .inputAndOutput) { controller, view in
+            let directory = AppGroup.memoryDirectoryURL().appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            @MainActor func startConversion() throws {
+                controller.segmentsManager = SegmentsManager(kanaKanjiConverter: StandardDictionary.converter(),
+                                                             applicationDirectoryURL: directory, containerURL: nil,
+                                                             context: .init(useZenzai: true))
+                controller.segmentsManager.delegate = controller
+                for (code, key) in zip([46, 0, 38, 32, 17, 32, 1, 4, 34, 40, 34] as [UInt16], "majutushiki") {
+                    try press(controller, code, String(key))
+                }
+                XCTAssertEqual(view.string, "まじゅつしき")
+                try press(controller, 49, " ")
+            }
+            @MainActor func select(_ word: String, length: Int) throws {
+                let manager = controller.segmentsManager
+                for _ in 0..<6 {
+                    let size = try XCTUnwrap(manager.previewCandidate).data.map(\.ruby).joined().count
+                    if size == length { break }
+                    if size > length { try press(controller, 123, "\u{F702}") }
+                    else { try press(controller, 124, "\u{F703}") }
+                }
+                if controller.inputState == .previewing { try press(controller, 49, " ") }
+                guard case .selecting(let choices, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+                    return XCTFail("候補一覧が開きませんでした")
+                }
+                let index = try XCTUnwrap(choices.firstIndex { $0.text == word }, "\(word) / \(choices.prefix(10).map(\.text))")
+                for _ in 0..<index { try press(controller, 49, " ") }
+                XCTAssertEqual(manager.selectedCandidate?.text, word)
+            }
+            try startConversion()
+            try select("魔術", length: 4)
+            try press(controller, 124, "\u{F703}", modifiers: .shift)
+            try select("四季", length: 2)
+            try press(controller, 36, "\r")
+            XCTAssertEqual(view.string, "魔術四季")
+            XCTAssertFalse(view.hasMarkedText())
+            controller.segmentsManager.deactivate()
+            XCTAssertEqual(try AutoLearnedUserDictionary.entries(in: directory).map(\.surface), ["魔術四季"])
+            view.string = ""
+            try startConversion()
+            XCTAssertEqual(view.string, "魔術四季")
+            try press(controller, 49, " ")
+            let choice = try XCTUnwrap(controller.segmentsManager.selectedCandidate)
+            XCTAssertEqual(choice.text, "魔術四季")
+            XCTAssertEqual(choice.data.count, 1)
+            try press(controller, 36, "\r")
+            XCTAssertEqual(view.string, "魔術四季")
+            XCTAssertFalse(view.hasMarkedText())
+        }
+    }
+
+    func testZenzaiCompoundTermChoices() throws {
+        let cases = [
+            ("heiru-pu", "閉ループ", ""), ("kairu-pu", "開ループ", ""),
+            ("heiru-puseigyo", "閉ループ制御", ""), ("kairu-puseigyo", "開ループ制御", ""),
+            ("heiru-puwo", "閉ループを", ""), ("kairu-puno", "開ループの", ""),
+            ("heiru-puseigyowo", "閉ループ制御を", ""), ("heiru-puwotsukau", "閉ループを", "使う")
+        ]
+        let codes: [Character: UInt16] = [
+            "a": 0, "e": 14, "g": 5, "h": 4, "i": 34, "k": 40, "n": 45, "o": 31, "p": 35,
+            "r": 15, "s": 1, "t": 17, "u": 32, "w": 13, "y": 16, "-": 27
+        ]
+        try withField { controller, view in
+            let manager = SegmentsManager(kanaKanjiConverter: StandardDictionary.converter(),
+                                          applicationDirectoryURL: AppGroup.memoryDirectoryURL(),
+                                          containerURL: AppGroup.containerURL(), context: .init(useZenzai: true))
+            controller.segmentsManager = manager
+            manager.delegate = controller
+            controller.rendersCandidates = true
+            for (roman, term, suffix) in cases {
+                view.string = ""
+                for letter in roman { try press(controller, XCTUnwrap(codes[letter]), String(letter)) }
+                let reading = manager.convertTarget
+                try press(controller, 49, " ")
+                let preview = view.string
+                try press(controller, 49, " ")
+                guard case .selecting(let candidates, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+                    return XCTFail("Missing candidates for \(reading)")
+                }
+                let matches = candidates.indices.filter { candidates[$0].text == term || candidates[$0].text == term + suffix }
+                let top = candidates.prefix(5).map(\.text).joined(separator: "／")
+                print("Input field: Compound \(reading) \(preview) \(term) rank=\((matches.first ?? -1) + 1) \(top)")
+                let index = try XCTUnwrap(matches.first, "\(reading) → \(term)")
+                XCTAssertEqual(matches.count, 1)
+                XCTAssertLessThan(index, CandidatePage.size)
+                for _ in 0..<index { try press(controller, 49, " ") }
+                XCTAssertTrue(view.string.hasPrefix(term))
+                let shown = view.string
+                try press(controller, 36, "\r")
+                XCTAssertEqual(view.string, shown)
+                XCTAssertEqual(shown, term + suffix)
+                XCTAssertFalse(view.hasMarkedText())
+            }
+        }
+    }
+
     func testZenzaiParticleChoices() throws {
         let cases = [
             ("joshi", "助詞", ""), ("joshiga", "助詞が", ""), ("joshigaaru", "助詞が", ""),

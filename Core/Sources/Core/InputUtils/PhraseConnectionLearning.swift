@@ -37,6 +37,7 @@ final class PhraseConnectionLearning {
         let startedAt: Date
         var parts: [Part] = []
         var confirmedReading = ""
+        var hasExplicitBoundaryEdit = false
     }
 
     private static let fileName = "phrase-connections.json"
@@ -48,6 +49,7 @@ final class PhraseConnectionLearning {
 
     private let directory: URL
     private let now: () -> Date
+    private(set) var completedExplicitEntry: Entry?
     private var pending: Pending? {
         get { Self.pendingByDirectory[directory] }
         set { Self.pendingByDirectory[directory] = newValue }
@@ -63,28 +65,37 @@ final class PhraseConnectionLearning {
     }
 
     /// Call only after an explicit conversion edit or cancellation of that conversion.
-    func beginEditedConversion(reading: String, sourceID: String) {
+    func beginEditedConversion(reading: String, sourceID: String, explicitBoundaryEdit: Bool = false) {
         guard !sourceID.isEmpty, let reading = Self.validReading(reading, minimum: 2) else {
             pending = nil
             return
         }
-        if let current = pending, current.sourceID == sourceID,
+        if var current = pending, current.sourceID == sourceID,
            now().timeIntervalSince(current.startedAt) <= Self.editingWindow {
             if current.parts.isEmpty && current.reading.hasPrefix(reading) {
+                current.hasExplicitBoundaryEdit = current.hasExplicitBoundaryEdit || explicitBoundaryEdit
+                pending = current
                 return
             }
             if !current.parts.isEmpty && current.reading == current.confirmedReading + reading {
+                current.hasExplicitBoundaryEdit = current.hasExplicitBoundaryEdit || explicitBoundaryEdit
+                pending = current
                 return
             }
         }
-        pending = Pending(reading: reading, sourceID: sourceID, startedAt: now())
+        pending = Pending(reading: reading, sourceID: sourceID, startedAt: now(),
+                          hasExplicitBoundaryEdit: explicitBoundaryEdit)
     }
 
     /// Cancellation keeps the original reading so a subsequent split conversion can complete it.
     func cancel(sourceID: String) {
         guard pending?.sourceID == sourceID else { return }
         // Once a clause has been committed, cancellation breaks the sequence.
-        if pending?.parts.isEmpty == false { pending = nil }
+        if pending?.parts.isEmpty == false {
+            pending = nil
+        } else {
+            pending?.hasExplicitBoundaryEdit = false
+        }
     }
 
     func reset(sourceID: String) {
@@ -108,6 +119,7 @@ final class PhraseConnectionLearning {
     /// Returns true only when a complete connection was saved successfully.
     @discardableResult
     func confirm(reading: String, surface: String, sourceID: String, learningEnabled: Bool) -> Bool {
+        completedExplicitEntry = nil
         guard var current = pending else { return false }
         guard current.sourceID == sourceID,
               learningEnabled,
@@ -137,7 +149,14 @@ final class PhraseConnectionLearning {
               current.parts.contains(where: { $0.surface.contains(where: ATOKReconversion.isKanji) }),
               current.parts.map(\.surface).joined().count <= 48 else { return false }
         let entry = Entry(reading: current.reading, parts: current.parts)
-        return record(entry)
+        let saved = record(entry)
+        if saved && current.hasExplicitBoundaryEdit { completedExplicitEntry = entry }
+        return saved
+    }
+
+    func takeCompletedExplicitEntry() -> Entry? {
+        defer { completedExplicitEntry = nil }
+        return completedExplicitEntry
     }
 
     func candidate(for reading: String) -> Entry? {

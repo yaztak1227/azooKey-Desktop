@@ -14,6 +14,7 @@ struct UserDictionaryEditorWindow: View {
 
     @State private var showDetailsPreview = false
     @State private var importing = false
+    @State private var showingAutoLearnedWords = false
     @State private var editTargetID: UUID?
     @State private var undoItem: Config.UserDictionaryEntry?
 
@@ -113,6 +114,7 @@ struct UserDictionaryEditorWindow: View {
             } else {
                 HStack {
                     Spacer()
+                    Button("自動登録した単語…") { showingAutoLearnedWords = true }
                     Button("ファイルから登録…") { importing = true }
                     Button("追加", systemImage: "plus") {
                         let newItem = Config.UserDictionaryEntry(word: "", reading: "", hint: nil)
@@ -176,6 +178,7 @@ struct UserDictionaryEditorWindow: View {
             Spacer()
         }
         .sheet(isPresented: $importing) { DictionaryImportSheet() }
+        .sheet(isPresented: $showingAutoLearnedWords) { AutoLearnedDictionarySheet() }
         .frame(minHeight: 300, maxHeight: 600)
         .frame(minWidth: 600, maxWidth: 800)
     }

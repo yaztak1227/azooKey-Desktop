@@ -36,7 +36,7 @@ let targets: [Target] = [
             .product(name: "Crypto", package: "swift-crypto"),
             .product(name: "ZIPFoundation", package: "ZIPFoundation")
         ],
-        resources: [.copy("JapaneseNames")],
+        resources: [.copy("JapaneseNames"), .copy("TechnicalTerms")],
         swiftSettings: [.interoperabilityMode(.Cxx)],
         plugins: [
             .plugin(name: "GitInfoPlugin"),

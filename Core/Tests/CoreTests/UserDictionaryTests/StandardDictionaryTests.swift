@@ -31,6 +31,15 @@ import Testing
         #expect(matches.contains { $0.data.count == 1 && $0.data[0].lcid == CIDData.人名姓.cid
             && !$0.data[0].metadata.contains(.isFromUserDictionary) })
         #expect(candidates("かんじ").prefix(3).contains { $0.text == "漢字" })
+        for (reading, word) in [
+            ("へいるーぷ", "閉ループ"), ("かいるーぷ", "開ループ"),
+            ("へいるーぷせいぎょ", "閉ループ制御"),
+            ("かいるーぷせいぎょ", "開ループ制御")
+        ] {
+            #expect(candidates(reading).contains { $0.text == word && $0.data.count == 1
+                && $0.data[0].lcid == CIDData.一般名詞.cid
+                && !$0.data[0].metadata.contains(.isFromUserDictionary) })
+        }
     }
     checkStandard()
 
@@ -69,6 +78,38 @@ import Testing
     checkStandard()
     #expect(try CompiledUserDictionaryStore.imported(memoryDirectoryURL: memory).kotonoha == [link])
     #expect(candidates(link.reading).contains { $0.text == link.word })
+}
+
+/// The compiled LOUDS resource itself supplies full technical compounds.
+@MainActor
+@Test func technicalTermsAreInCompiledStandardDictionary() throws {
+    let root = try #require(StandardDictionary.directory)
+    #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("louds/charID.chid").path))
+    let converter = StandardDictionary.converter()
+    let memory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: memory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: memory) }
+    let options = ConvertRequestOptions(
+        requireJapanesePrediction: .disabled, requireEnglishPrediction: .disabled,
+        keyboardLanguage: .ja_JP, learningType: .nothing, memoryDirectoryURL: memory,
+        sharedContainerURL: CompiledUserDictionaryStore.directoryURL(memoryDirectoryURL: memory),
+        textReplacer: .withDefaultEmojiDictionary(), specialCandidateProviders: nil, metadata: nil
+    )
+    let url = try #require(Bundle.module.url(forResource: "control_terms", withExtension: "tsv",
+                                              subdirectory: "TechnicalTerms"))
+    let rows = try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline).dropFirst()
+    #expect(rows.count >= 22)
+    for row in rows {
+        let columns = row.split(separator: "\t").map(String.init)
+        try #require(columns.count == 2)
+        let (reading, word) = (columns[0], columns[1])
+        var input = ComposingText()
+        input.insertAtCursorPosition(reading, inputStyle: .direct)
+        let matches = converter.requestCandidates(input, options: options).mainResults.filter { $0.text == word }
+        #expect(matches.contains { $0.data.count == 1 && $0.data[0].lcid == CIDData.一般名詞.cid
+            && !$0.data[0].metadata.contains(.isFromUserDictionary) }, "\(reading) → \(word)")
+        converter.stopComposition()
+    }
 }
 
 /// Optional post-install check. Only compiled user shards from a disposable

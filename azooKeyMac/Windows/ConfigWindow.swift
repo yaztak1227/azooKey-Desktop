@@ -247,8 +247,10 @@ struct ConfigWindow: View {
         }
 
         do {
-            try LegacyDataMigration.discardStagedLearning(for: AppGroup.memoryDirectoryURL())
-            try ATOKBackspaceLearning.resetPreferences(in: AppGroup.memoryDirectoryURL())
+            let memoryDirectoryURL = AppGroup.memoryDirectoryURL()
+            try LegacyDataMigration.discardStagedLearning(for: memoryDirectoryURL)
+            try ATOKBackspaceLearning.resetPreferences(in: memoryDirectoryURL)
+            try AutoLearnedUserDictionary.reset(in: memoryDirectoryURL)
         } catch {
             learningResetMessage = .error(error.localizedDescription)
             return
@@ -683,16 +685,19 @@ struct ConfigWindow: View {
                 }
                 Toggle("変換の結びつきを学習", isOn: $learnPhraseConnections)
                     .disabled(learning.value == .nothing)
-                if learning.value == .inputAndOutput {
-                    Text("「まじゅつしき」を変換し、文節を分けるか、変換を取り消して「魔術」「式」と確定すると、次回は「魔術式」が候補に出ます。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if learning.value == .onlyOutput && learnPhraseConnections.value {
-                    Text("学習の停止中は、覚えている結びつきが候補に出ます。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    if learnPhraseConnections.value && learning.value == .inputAndOutput {
+                        Text("「まじゅつしき」を変換し、文節を分けるか、変換を取り消して「魔術」「式」と確定すると、次回は「魔術式」が候補に出ます。")
+                    } else if learnPhraseConnections.value && learning.value == .onlyOutput {
+                        Text("学習の停止中は、保存済みの結びつきと自動登録した単語を変換に使います。")
+                    } else {
+                        Text("現在、自動登録した単語の利用は停止中です。")
+                    }
+                    Text("「学習する」と「変換の結びつきを学習」が有効なとき、文節を調整して確定した未登録語をユーザ辞書に自動登録します。")
                 }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 LabeledContent {
                     HStack {
                         switch learningResetMessage {
@@ -718,6 +723,8 @@ struct ConfigWindow: View {
                                 resetLearningData()
                             }
                             Button("キャンセル", role: .cancel) {}
+                        } message: {
+                            Text("自動登録した単語も削除します。")
                         }
                     }
                 } label: {

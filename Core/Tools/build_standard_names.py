@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge the ことのは帳 name lists into the converter's bundled LOUDS dictionary."""
+"""Merge reviewed names and original technical terms into the bundled LOUDS dictionary."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import filecmp
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import tempfile
@@ -56,6 +57,53 @@ class Name:
     word: bytes
     path: bytes
     classes: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Term:
+    ruby: bytes
+    word: bytes
+    path: bytes
+    classes: tuple[int, ...] = (1285,)
+    mid: int = 45
+    score: float = -11.0
+
+
+def load_terms(source: Path, dictionary: Path) -> dict[str, list[Term]]:
+    """Read the small, project-authored control vocabulary copied for Swift use."""
+    file = source / "control_terms.tsv"
+    if (source.is_symlink() or not source.is_dir()
+        or {entry.name for entry in source.iterdir()} != {file.name}
+        or file.is_symlink() or not file.is_file()):
+        raise ValueError("Invalid TechnicalTerms resource directory")
+    alphabet = (dictionary / "louds/charID.chid").read_text(encoding="utf-8")
+    char_ids = {char: index for index, char in enumerate(alphabet)}
+    lines = file.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != "reading\tword":
+        raise ValueError("TechnicalTerms must start with reading and word columns")
+    groups: dict[str, list[Term]] = defaultdict(list)
+    seen: set[tuple[str, str]] = set()
+    for line_number, line in enumerate(lines[1:], 2):
+        fields = line.split("\t")
+        if len(fields) != 2:
+            raise ValueError(f"{file.name}:{line_number}: expected two columns")
+        reading, word = fields
+        if (not re.fullmatch(r"[ぁ-ゖー]+", reading)
+            or not re.fullmatch(r"[一-龯々ァ-ヴー・]+", word)
+            or (reading, word) in seen):
+            raise ValueError(f"{file.name}:{line_number}: invalid or duplicate technical term")
+        seen.add((reading, word))
+        katakana = reading.translate(HIRAGANA_TO_KATAKANA)
+        try:
+            path = bytes(char_ids[char] for char in katakana)
+        except KeyError as error:
+            raise ValueError(f"{file.name}:{line_number}: unknown reading character {error}") from error
+        utf16 = struct.iter_unpack("<H", katakana[0].encode("utf-16-le"))
+        identifier = "[" + "_".join(f"{unit:04X}" for (unit,) in utf16) + "]"
+        groups[identifier].append(Term(katakana.encode("utf-8"), word.encode("utf-8"), path))
+    if not seen:
+        raise ValueError("TechnicalTerms has no entries")
+    return groups
 
 
 def validate_sources(source: Path) -> None:
@@ -222,7 +270,7 @@ def name_classes(ruby: bytes, rows: list[bytes], words: list[bytes]) -> dict[byt
     return classes
 
 
-def merge_names(trie: Trie, names: list[Name]) -> tuple[int, int, int]:
+def merge_names(trie: Trie, names: list[Name | Term]) -> tuple[int, int, int]:
     existing_words = existing_complete = added_rows = 0
     by_path = defaultdict(list)
     for name in names:
@@ -241,7 +289,7 @@ def merge_names(trie: Trie, names: list[Name]) -> tuple[int, int, int]:
             missing = [cid for cid in name.classes if cid not in classes[name.word]]
             existing_complete += not missing
             for cid in missing:
-                mid, score = NAME_VALUES[cid]
+                mid, score = (name.mid, name.score) if isinstance(name, Term) else NAME_VALUES[cid]
                 rows.append(ROW.pack(cid, cid, mid, score))
                 words.append(b"" if name.word == ruby else name.word)
             added_rows += len(missing)
@@ -278,7 +326,7 @@ def write_trie(folder: Path, identifier: str, trie: Trie) -> None:
         )
 
 
-def verify_names(trie: Trie, names: list[Name]) -> None:
+def verify_names(trie: Trie, names: list[Name | Term]) -> None:
     for name in names:
         node = trie.find(name.path)
         if node is None:
@@ -323,13 +371,18 @@ def publish(stage: Path, output: Path) -> None:
                     path.unlink()
 
 
-def build(base: Path, source: Path, output: Path) -> None:
+def build(base: Path, source: Path, output: Path, terms_source: Path | None = None) -> None:
     if any(
         output == path or path in output.parents or output in path.parents
-        for path in (base, source)
+        for path in (base, source, terms_source) if path is not None
     ):
         raise ValueError("The output dictionary must be separate from the input directories")
     names = load_names(source, base)
+    terms = load_terms(terms_source, base) if terms_source is not None else {}
+    entries: dict[str, list[Name | Term]] = defaultdict(list)
+    for source_groups in (names, terms):
+        for identifier, group in source_groups.items():
+            entries[identifier].extend(group)
     output.mkdir(parents=True, exist_ok=True)
     words = complete = added = 0
     with tempfile.TemporaryDirectory(prefix=".names-", dir=output) as work:
@@ -337,8 +390,8 @@ def build(base: Path, source: Path, output: Path) -> None:
         louds = base / "louds"
         # Copy everything except the actual tries and payload shards to rebuild.
         # Use literal identifier prefixes because bracketed names are glob syntax.
-        rewritten = tuple(f"{identifier}." for identifier in names)
-        payloads = tuple(names)
+        rewritten = tuple(f"{identifier}." for identifier in entries)
+        payloads = tuple(entries)
 
         def ignore(directory: str, files: list[str]) -> list[str]:
             if Path(directory) != louds:
@@ -358,45 +411,56 @@ def build(base: Path, source: Path, output: Path) -> None:
                 if not filecmp.cmp(original / file, copied / file, shallow=False):
                     raise ValueError(f"Changed an original dictionary file: {original / file}")
 
-        for identifier, entries in sorted(names.items()):
+        for identifier, group in sorted(entries.items()):
             trie = read_trie(louds, identifier)
             original_paths = trie.paths()
             original_groups = trie.groups.copy()
-            word_count, complete_count, added_count = merge_names(trie, entries)
+            word_count, complete_count, added_count = merge_names(trie, group)
             words += word_count
             complete += complete_count
             added += added_count
             write_trie(stage / "louds", identifier, trie)
             result = read_trie(stage / "louds", identifier)
-            verify_names(result, entries)
+            verify_names(result, group)
             verify_original(original_paths, original_groups, result)
 
         publish(stage, output)
     print(f"Verified {sum(map(len, names.values())):,} dictionary names in {len(names)} LOUDS tries.")
+    if terms:
+        print(f"Verified {sum(map(len, terms.values())):,} technical terms in {len(terms)} LOUDS tries.")
     print(f"Existing reading and spelling: {words:,} ({complete:,} with all required name classes).")
-    print(f"Added reading and spelling: {sum(map(len, names.values())) - words:,}. Added name rows: {added:,}.")
+    print(f"Added reading and spelling: {sum(map(len, entries.values())) - words:,}. Added rows: {added:,}.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__,
-        usage="%(prog)s BASE NAMES OUTPUT | %(prog)s --verify NAMES OUTPUT",
+        usage="%(prog)s [--terms TERMS] BASE NAMES OUTPUT | %(prog)s [--terms TERMS] --verify NAMES OUTPUT",
     )
     parser.add_argument("--verify", action="store_true", help="Verify all source names in an existing dictionary.")
+    parser.add_argument("--terms", type=Path, help="Original technical-term resource directory.")
     parser.add_argument("paths", metavar="PATH", type=Path, nargs="+")
     args = parser.parse_args()
     if len(args.paths) != (2 if args.verify else 3):
         parser.error("Wrong number of paths")
     paths = [path.resolve() for path in args.paths]
+    terms_source = args.terms.resolve() if args.terms else None
     try:
         if args.verify:
             source, output = paths
             names = load_names(source, output)
-            for identifier, entries in sorted(names.items()):
-                verify_names(read_trie(output / "louds", identifier), entries)
+            terms = load_terms(terms_source, output) if terms_source is not None else {}
+            entries: dict[str, list[Name | Term]] = defaultdict(list)
+            for source_groups in (names, terms):
+                for identifier, group in source_groups.items():
+                    entries[identifier].extend(group)
+            for identifier, group in sorted(entries.items()):
+                verify_names(read_trie(output / "louds", identifier), group)
             print(f"Verified {sum(map(len, names.values())):,} dictionary names in {len(names)} LOUDS tries.")
+            if terms:
+                print(f"Verified {sum(map(len, terms.values())):,} technical terms in {len(terms)} LOUDS tries.")
         else:
-            build(*paths)
+            build(*paths, terms_source)
     except (ValueError, OSError, struct.error) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
